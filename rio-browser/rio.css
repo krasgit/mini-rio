@@ -1,0 +1,723 @@
+:root{
+  --desktop:#141414;
+  --desktop-line:#1a1a1a;
+  --win-bg:#1e1e1e;
+  --win-bg-dim:#1a1a1a;
+  --tag-bg:#242424;
+  --tag-bg-active:#2a2a2e;
+  --sel:#2d3a52;
+  --ink:#d4d4d4;
+  --ink-soft:#8a8a8a;
+  --border:#333335;
+  --border-active:#4a4a4e;
+  --accent:#6c8cff;
+  --accent-soft:#3a4468;
+  --danger:#e06c75;
+  --mono: "Berkeley Mono","JetBrains Mono","IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+/* Light theme override -- only the desktop/window/widget chrome switches;
+   the Zed code editor (gutter/textarea/syntax colors) stays dark on purpose,
+   same as most IDEs keep a dark editor pane even under a light app theme. */
+:root[data-theme="light"]{
+  --desktop:#e9e9ee;
+  --desktop-line:#dcdce3;
+  --win-bg:#ffffff;
+  --win-bg-dim:#f3f3f7;
+  --tag-bg:#eeeef3;
+  --tag-bg-active:#e2e2ea;
+  --sel:#cfe0ff;
+  --ink:#1c1c22;
+  --ink-soft:#6c6c78;
+  --border:#d9d9e0;
+  --border-active:#b9b9c6;
+  --accent:#3d5fd6;
+  --accent-soft:#dde5fb;
+  --danger:#c23b4a;
+}
+*{box-sizing:border-box;}
+html,body{
+  margin:0; padding:0; height:100%; overflow:hidden;
+  font-family:var(--mono);
+  background:var(--desktop);
+  background-image: radial-gradient(var(--desktop-line) 1px, transparent 1px);
+  background-size: 22px 22px;
+  color:var(--ink);
+  -webkit-user-select:none; user-select:none;
+  touch-action:none;
+}
+#topbar{
+  position:fixed; top:0; left:0; right:0; height:44px;
+  background:var(--win-bg); border-bottom:1px solid var(--border);
+  display:flex; align-items:center; gap:4px; padding:0 6px; z-index:5000; font-size:12px;
+}
+#topbar .brand{
+  font-weight:700; padding:5px 10px; margin-right:2px; border-radius:5px;
+  background:linear-gradient(135deg, var(--accent), #8f6cff); color:#fff; letter-spacing:.2px;
+}
+.iconbtn{
+  width:36px; height:36px; flex-shrink:0; border:1px solid var(--border); border-radius:8px;
+  background:var(--tag-bg); color:var(--ink); cursor:pointer; font-size:16px;
+  display:flex; align-items:center; justify-content:center;
+}
+.iconbtn:active{ background:var(--accent-soft); }
+.tbtn{
+  padding:6px 11px; border:1px solid var(--border); border-radius:5px;
+  background:var(--tag-bg); color:var(--ink); cursor:pointer; transition:background .1s, border-color .1s;
+}
+.tbtn:hover{ border-color:var(--border-active); }
+.tbtn:active{ background:var(--accent-soft); }
+#topbar .spacer{flex:1;}
+#topbar .hint{ color:var(--ink-soft); font-size:11px; padding-right:2px;}
+#desktop{ position:absolute; top:44px; left:0; right:0; bottom:52px; overflow:hidden; }
+#desktop-icons{
+  position:absolute; inset:0; display:block; z-index:1; pointer-events:none;
+}
+.desktop-icon{
+  position:absolute; width:72px; display:flex; flex-direction:column; align-items:center; gap:4px;
+  padding:8px 2px; border-radius:10px; cursor:grab; touch-action:none;
+  -webkit-user-select:none; user-select:none; pointer-events:auto;
+}
+.desktop-icon:active{ background:rgba(255,255,255,0.08); }
+.desktop-icon.dragging{ cursor:grabbing; z-index:2; opacity:.92; background:rgba(255,255,255,0.12); }
+.desktop-icon .glyph{
+  width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center;
+  font-size:20px; background:var(--tag-bg); border:1px solid var(--border); box-shadow:0 3px 10px rgba(0,0,0,.35);
+}
+.desktop-icon .caption{ font-size:10.5px; color:var(--ink); text-align:center; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+
+/* ---------------- sidebar drawer ---------------- */
+#sidebar-backdrop{
+  display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:6000;
+}
+#sidebar{
+  position:fixed; top:0; left:0; bottom:0; width:250px; max-width:80vw;
+  background:var(--win-bg); border-right:1px solid var(--border); z-index:6001;
+  transform:translateX(-100%); transition:transform .18s ease-out;
+  display:flex; flex-direction:column; padding:14px 0; overflow-y:auto;
+}
+#sidebar.open{ transform:translateX(0); }
+#sidebar-backdrop.open{ display:block; }
+.sidebar-title{
+  font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--ink-soft);
+  padding:10px 16px 6px;
+}
+.sidebar-item{
+  display:block; width:100%; text-align:left; background:none; border:none; color:var(--ink);
+  font-family:var(--mono); font-size:13px; padding:10px 16px; cursor:pointer;
+}
+.sidebar-item:active{ background:var(--tag-bg-active); }
+
+/* ---------------- taskbar ---------------- */
+#taskbar{
+  position:fixed; left:0; right:0; bottom:0; height:52px; z-index:5000;
+  background:var(--win-bg); border-top:1px solid var(--border);
+  display:flex; align-items:center; gap:6px; padding:0 8px;
+}
+.taskbar-home{
+  width:36px; height:36px; flex-shrink:0; border-radius:8px; border:1px solid var(--border);
+  background:var(--tag-bg); color:var(--ink); font-size:16px; cursor:pointer;
+}
+#taskbar-items{ flex:1; display:flex; gap:6px; overflow-x:auto; height:100%; align-items:center; }
+.taskbar-chip{
+  flex-shrink:0; max-width:150px; display:flex; align-items:center; gap:5px; padding:6px 10px;
+  border-radius:8px; border:1px solid var(--border); background:var(--tag-bg); color:var(--ink-soft);
+  font-size:11px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.taskbar-chip.active{ background:var(--accent-soft); color:var(--ink); border-color:var(--accent); }
+.taskbar-chip.minimized{ opacity:.6; }
+
+.win{
+  position:absolute; border:1px solid var(--border); background:var(--win-bg);
+  border-radius:8px; overflow:hidden;
+  display:flex; flex-direction:column; min-width:200px; min-height:130px;
+  box-shadow:0 6px 24px rgba(0,0,0,0.45);
+  transition:border-color .12s;
+}
+.win.active{ border-color:var(--border-active); box-shadow:0 10px 32px rgba(0,0,0,0.6); z-index:10; }
+.win.maximized{
+  border-radius:0; border-color:transparent; box-shadow:none;
+}
+.win.maximized .resize{ display:none; }
+.win.minimized{ display:none; }
+.tag{
+  background:var(--tag-bg); border-bottom:1px solid var(--border);
+  display:flex; align-items:center; font-size:12px; padding:6px 8px; cursor:grab; gap:6px; flex-shrink:0;
+}
+.win.active .tag{ background:var(--tag-bg-active); border-bottom-color:var(--border-active); }
+.tag .label{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; color:var(--ink); }
+.tag button{
+  font-family:var(--mono); font-size:11px; border:1px solid var(--border); border-radius:4px;
+  background:transparent; color:var(--ink-soft); padding:2px 7px; cursor:pointer;
+}
+.tag button:hover{ color:var(--ink); border-color:var(--border-active); }
+.tag button:active{ background:var(--accent-soft); }
+.body{ flex:1; min-height:0; overflow:hidden; position:relative; }
+
+.surface{
+  margin:0; width:100%; height:100%; overflow:hidden;
+  font-family:var(--mono); font-size:13px; line-height:16px;
+  padding:6px 8px; white-space:pre; outline:none; cursor:text;
+  color:var(--ink); background:var(--win-bg);
+  -webkit-user-select:text; user-select:text;
+}
+.surface .rev{ background:var(--accent); color:#0d0d10; border-radius:2px; }
+
+.domwidgets{
+  display:none; position:relative; width:100%; height:100%; overflow:auto;
+  font-family:var(--mono); font-size:13px; padding:6px 8px;
+}
+
+/* Nested Scene layout: Box/Split containers and their flex children. */
+.rw-box{
+  display:flex; position:absolute; inset:0; overflow:hidden;
+  min-width:0; min-height:0;
+}
+.rw-box.rw-split{ min-width:0; min-height:0; }
+.rw-nested{
+  position:relative !important; inset:auto !important;
+  min-width:0; min-height:0;
+}
+.rw-nested.zed-editor{
+  top:auto !important; right:auto !important; bottom:auto !important; left:auto !important;
+}
+
+/* Terminal: transcript + one-line command input. */
+.rw-terminal{
+  position:absolute; inset:0; display:flex; flex-direction:column;
+  background:#121419; color:var(--ink); font-family:var(--mono); font-size:12.5px;
+}
+.rw-terminal-out{
+  flex:1; min-height:0; margin:0; padding:8px 12px; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.rw-terminal-line{
+  display:flex; align-items:center; gap:8px; padding:6px 12px;
+  border-top:1px solid var(--border); background:rgba(255,255,255,0.02);
+}
+.rw-terminal-prompt{ color:var(--accent); white-space:nowrap; }
+.rw-terminal-input{
+  flex:1; min-width:0; border:0; outline:none; background:transparent;
+  color:var(--ink); font:inherit; caret-color:var(--accent);
+}
+
+/* Activity rail: server decides row (mobile) vs column (desktop). */
+.rw-activitybar{
+  position:absolute; inset:0; display:flex; flex-direction:column; gap:4px;
+  padding:6px; overflow:auto; background:#121419; border-right:1px solid var(--border);
+}
+.rw-act-item{
+  width:34px; height:34px; flex:0 0 auto; border:0; border-radius:7px;
+  display:grid; place-items:center; cursor:pointer;
+  background:transparent; color:var(--ink-soft); font-family:var(--sans); font-size:15px;
+}
+.rw-act-item:hover{ color:var(--ink); background:rgba(255,255,255,0.06); }
+.rw-act-item.active{
+  color:var(--ink); background:var(--accent-soft);
+  box-shadow:inset 0 0 0 1px rgba(108,140,255,0.35);
+}
+
+/* Status strip: left/right groups of labeled items. */
+.rw-statusbar{
+  position:absolute; inset:0; display:flex; align-items:center; gap:16px;
+  padding:0 12px; overflow:hidden; background:#101216;
+  border-top:1px solid var(--border); color:var(--ink-soft); font-size:11px;
+}
+.rw-status-side{ display:flex; align-items:center; gap:16px; min-width:0; }
+.rw-status-side.right{ margin-left:auto; }
+.rw-status-item{ white-space:nowrap; }
+.rw-status-item.clickable{ cursor:pointer; }
+.rw-status-item.clickable:hover{ color:var(--ink); }
+.rw-status-branch{ color:#b8c6d6; }
+.rw-status-error{ color:#d98b93; }
+.rw-status-warning{ color:#d9b77e; }
+.rw-status-accent{ color:var(--accent); }
+.rw-status-dim{ color:var(--ink-soft); }
+.win.dom .surface{ display:none; }
+.win.dom .domwidgets{ display:block; }
+.win.dom .body{ padding:0; }
+
+.resize{
+  position:absolute; right:2px; bottom:2px; width:14px; height:14px; cursor:nwse-resize;
+  background: repeating-linear-gradient(135deg, var(--ink-soft) 0 2px, transparent 2px 4px);
+  opacity:.5;
+}
+.resize:hover{ opacity:.9; }
+
+#sweephint{
+  position:fixed; z-index:9998; border:2px dashed var(--accent); border-radius:6px;
+  background:rgba(108,140,255,0.10); display:none; pointer-events:none;
+}
+#cmenu{
+  position:fixed; z-index:9999; background:var(--tag-bg); border:1px solid var(--border-active);
+  border-radius:8px; box-shadow:0 8px 28px rgba(0,0,0,.55); display:none; min-width:160px;
+  font-size:12.5px; overflow:hidden; padding:4px;
+}
+#cmenu .item{ padding:8px 12px; cursor:pointer; border-radius:5px; color:var(--ink);
+  display:flex; align-items:center; justify-content:space-between; gap:22px; white-space:nowrap; }
+#cmenu .item:hover, #cmenu .item:active{ background:var(--accent-soft); }
+#cmenu .item.disabled{ opacity:.4; cursor:default; }
+#cmenu .item.disabled:hover{ background:transparent; }
+#cmenu .hint{ color:var(--ink-soft); font-size:11px; }
+#cmenu .sep{ height:1px; margin:4px 6px; background:var(--border); }
+
+
+/* ---------------- rio-ui small DOM widgets (Button/Checkbox/TextField/Label) ---------------- */
+.rw-btn{
+  font-family:var(--mono); font-size:12.5px; padding:4px 12px; border-radius:5px;
+  border:1px solid var(--border); background:var(--tag-bg); color:var(--ink);
+  cursor:pointer; white-space:nowrap; transition:background .1s, border-color .1s;
+}
+.rw-btn:hover{ border-color:var(--border-active); }
+.rw-btn:active{ background:var(--accent); color:#0d0d10; border-color:var(--accent); }
+.rw-check{
+  display:flex; align-items:center; gap:5px; font-size:12.5px; color:var(--ink);
+  cursor:pointer; white-space:nowrap; -webkit-user-select:none; user-select:none;
+}
+.rw-check input{ accent-color:var(--accent); cursor:pointer; }
+.rw-input{
+  font-family:var(--mono); font-size:12.5px; padding:4px 7px; border-radius:5px;
+  border:1px solid var(--border); background:var(--win-bg-dim); color:var(--ink); outline:none;
+}
+.rw-input:focus{ border-color:var(--accent); }
+.rw-label{ font-size:12.5px; color:var(--ink-soft); white-space:nowrap; }
+
+.rw-slider-wrap{ display:flex; align-items:center; gap:8px; }
+.rw-slider{ accent-color:var(--accent); cursor:pointer; }
+.rw-slider-val{ font-size:11.5px; color:var(--ink-soft); min-width:2ch; }
+
+.rw-radiogroup{ display:flex; flex-direction:column; gap:3px; }
+.rw-radio-row{
+  display:flex; align-items:center; font-size:12.5px; color:var(--ink);
+  cursor:pointer; -webkit-user-select:none; user-select:none;
+}
+.rw-radio-row input{ accent-color:var(--accent); cursor:pointer; }
+
+.rw-select{
+  font-family:var(--mono); font-size:12.5px; padding:4px 7px; border-radius:5px;
+  border:1px solid var(--border); background:var(--win-bg-dim); color:var(--ink); cursor:pointer;
+}
+.rw-select:focus{ border-color:var(--accent); outline:none; }
+
+.rw-progress{
+  position:relative; width:120px; height:16px; border-radius:8px; overflow:hidden;
+  background:var(--win-bg-dim); border:1px solid var(--border);
+}
+.rw-progress-fill{ height:100%; background:var(--accent); transition:width .15s; }
+.rw-progress-label{
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  font-size:10px; color:var(--ink);
+}
+
+.rw-divider{ border:none; border-top:1px solid var(--border); margin:6px 0; }
+/* rw-image intentionally has (almost) no default look here -- width/height/
+   border-radius/object-fit etc. all come from the widget's own instance
+   style (see AbstractWidget), sent per-widget over the wire. This class
+   only sets display:block so images don't inherit stray inline whitespace. */
+.rw-image{ display:block; }
+
+.rw-tabs{ display:flex; gap:4px; }
+.rw-tab-chip{
+  font-size:11.5px; padding:4px 10px; border-radius:5px 5px 0 0; cursor:pointer;
+  background:var(--tag-bg); color:var(--ink-soft); border:1px solid var(--border); border-bottom:none;
+}
+.rw-tab-chip.active{ background:var(--win-bg); color:var(--ink); border-color:var(--accent); }
+.rw-tab-chip:hover{ color:var(--ink); }
+
+.rw-table{ border-collapse:collapse; font-size:11.5px; color:var(--ink); }
+.rw-table th{
+  text-align:left; padding:4px 10px; background:var(--tag-bg); color:var(--ink-soft);
+  border-bottom:1px solid var(--border-active); font-weight:600;
+}
+.rw-table td{ padding:4px 10px; border-bottom:1px solid var(--border); }
+.rw-table tr:hover td{ background:var(--tag-bg-active); }
+
+/* ---------------- toast notifications ---------------- */
+.rio-toast{
+  position:absolute; top:40px; right:10px; z-index:50; padding:6px 12px; border-radius:6px;
+  font-size:11.5px; color:#fff; box-shadow:0 4px 16px rgba(0,0,0,.4); transition:opacity .4s;
+  pointer-events:none; max-width:80%;
+}
+.rio-toast-info{ background:#3a4468; }
+.rio-toast-success{ background:#2f6b47; }
+.rio-toast-error{ background:#7a2f2f; }
+
+/* ---------------- confirm modal ---------------- */
+#confirmmodal{
+  display:none; position:fixed; inset:0; z-index:20001; background:rgba(0,0,0,.55);
+  align-items:center; justify-content:center;
+}
+.modalbox{
+  width:min(360px, 88vw); background:#1e1e1e; border:1px solid var(--border-active);
+  border-radius:10px; padding:18px; box-shadow:0 20px 60px rgba(0,0,0,.6);
+}
+.modal-msg{ font-size:13px; color:var(--ink); margin-bottom:16px; line-height:1.4; }
+.modal-actions{ display:flex; justify-content:flex-end; gap:8px; }
+.modal-cancel, .modal-confirm{
+  font-family:var(--mono); font-size:12px; padding:6px 14px; border-radius:6px; cursor:pointer; border:1px solid;
+}
+.modal-cancel{ background:transparent; border-color:var(--border); color:var(--ink-soft); }
+.modal-cancel:hover{ border-color:var(--border-active); color:var(--ink); }
+.modal-confirm{ background:var(--danger); border-color:var(--danger); color:#fff; }
+.modal-confirm:hover{ opacity:.85; }
+.modalbox:has(.shortcuts-list){ width:min(420px, 90vw); }
+.shortcuts-title{ font-weight:600; }
+.shortcuts-list{ display:flex; flex-direction:column; gap:6px; margin-bottom:16px; }
+.shortcut-row{ display:flex; justify-content:space-between; gap:12px; font-size:12px; }
+.shortcut-keys{
+  font-family:var(--mono); color:var(--accent); background:var(--accent-soft);
+  padding:1px 7px; border-radius:4px; white-space:nowrap;
+}
+.shortcut-desc{ color:var(--ink-soft); text-align:right; }
+
+/* ---------------- Zed-style code editor ---------------- */
+.zed-editor{
+  position:absolute; top:0; right:0; bottom:0; left:0; display:flex; flex-direction:column;
+  background:#1a1a1a; color:#d4d4d4;
+  font-family:var(--mono); font-size:13px; line-height:20px;
+}
+.domwidgets.has-tree .zed-editor{ left:190px; }
+.zed-tabs{
+  display:none; flex-shrink:0; background:#202020; border-bottom:1px solid var(--border);
+  overflow-x:auto; overflow-y:hidden;
+}
+.zed-tab{
+  display:flex; align-items:center; gap:6px; padding:6px 8px; font-size:11.5px; white-space:nowrap;
+  color:var(--ink-soft); border-right:1px solid var(--border); cursor:pointer; flex-shrink:0;
+}
+.zed-tab.active{ color:var(--ink); background:#1a1a1a; border-bottom:2px solid var(--accent); }
+.zed-tab:hover{ color:var(--ink); }
+.zed-tab-dirty{
+  width:6px; height:6px; border-radius:50%; background:var(--accent); flex-shrink:0;
+}
+.zed-tab-close{
+  color:var(--ink-soft); border-radius:3px; width:14px; height:14px; text-align:center; line-height:14px;
+}
+.zed-tab-close:hover{ background:var(--accent-soft); color:var(--ink); }
+/* "Debug" button pinned to the right of the editor tab bar. */
+.zed-debug-btn{
+  margin-left:auto; flex-shrink:0; align-self:center; margin-right:6px;
+  font-size:11.5px; padding:3px 10px; cursor:pointer; white-space:nowrap;
+  color:var(--ink); background:#333; border:1px solid var(--border); border-radius:4px;
+}
+.zed-debug-btn:hover:not(:disabled){ background:var(--accent-soft); border-color:var(--accent); }
+.zed-debug-btn:disabled{ opacity:0.4; cursor:default; }
+.zed-tool-btn{
+  flex-shrink:0; align-self:center; margin-right:6px;
+  font-size:11.5px; padding:3px 10px; cursor:pointer; white-space:nowrap;
+  color:var(--ink); background:#333; border:1px solid var(--border); border-radius:4px;
+}
+.zed-tool-btn:hover:not(:disabled){ background:var(--accent-soft); border-color:var(--accent); }
+.zed-tool-btn.active{ background:var(--accent-soft); border-color:var(--accent); color:#fff; }
+.zed-tool-btn:disabled{ opacity:0.4; cursor:default; }
+.zed-main{ display:flex; flex:1; min-height:0; }
+.zed-status{
+  display:flex; justify-content:space-between; align-items:center; flex-shrink:0;
+  background:var(--accent-soft); color:#dfe6ff; font-size:10.5px; padding:3px 12px;
+  border-top:1px solid var(--border); font-family:var(--mono);
+}
+.zed-status-left{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.zed-status-right{ flex-shrink:0; padding-left:12px; }
+/* LSP completion popup, positioned near the caret by rio.js. */
+.zed-complete{
+  position:absolute; z-index:20; display:none; min-width:220px; max-width:440px; max-height:190px;
+  overflow-y:auto; background:#252526; border:1px solid #454545; box-shadow:0 6px 18px rgba(0,0,0,0.55);
+}
+.zed-complete.open{ display:block; }
+.zed-complete-item{
+  padding:3px 8px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  color:#d4d4d4; font-size:12px; line-height:18px;
+}
+.zed-complete-item.active{ background:var(--accent-soft); color:#fff; }
+.zed-complete-detail{ color:#8a8a8a; font-size:10.5px; margin-left:8px; }
+/* LSP code actions / quick fixes, positioned near the caret by rio.js. */
+.zed-actions{
+  position:absolute; z-index:21; display:none; min-width:300px; max-width:500px; max-height:220px;
+  overflow-y:auto; background:#252526; border:1px solid #454545; box-shadow:0 6px 18px rgba(0,0,0,0.55);
+}
+.zed-actions.open{ display:block; }
+.zed-action-item{
+  padding:6px 10px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  color:#d4d4d4; font-size:12.5px; line-height:20px;
+}
+.zed-action-item:hover,
+.zed-action-item.active{ background:var(--accent-soft); color:#fff; }
+.zed-filetree{
+  position:absolute; top:0; left:0; bottom:0; width:190px; overflow:auto;
+  background:#1e1e1e; border-right:1px solid var(--border);
+  font-family:var(--mono); font-size:12.5px; padding:8px 0; line-height:20px;
+}
+.zed-filetree .row{
+  padding:2px 10px; cursor:pointer; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; color:var(--ink);
+}
+.zed-filetree .row:hover{ background:var(--tag-bg-active); }
+.zed-filetree .row.selected{ background:var(--accent-soft); }
+.zed-filetree .row.cut{ opacity:.5; }
+.zed-filetree .row.dir{ color:var(--ink-soft); font-weight:600; }
+.zed-filetree .row.hidden{ display:none; }
+.zed-filetree .row.drop-target{ outline:1px solid var(--accent); outline-offset:-1px; background:var(--tag-bg-active); }
+.zed-filetree.drop-root{ outline:1px dashed var(--accent); outline-offset:-2px; }
+.zed-gutter{
+  width:68px; flex-shrink:0; text-align:right; padding:10px 0 10px 0;
+  color:#5a5a5a; background:#1e1e1e; overflow:hidden;
+  border-right:1px solid var(--border); user-select:none;
+}
+.gutter-line{
+  display:flex; align-items:center; gap:2px;
+  line-height:20px; padding:0 8px 0 10px; border-left:3px solid transparent; box-sizing:border-box;
+  cursor:pointer; position:relative;
+}
+.gutter-fold-icon{
+  width:12px; flex:0 0 12px; text-align:center; color:#6a6a6a;
+  font-size:10px; line-height:20px;
+}
+.gutter-fold-icon.active{ color:#c8c8c8; cursor:pointer; }
+.gutter-fold-icon.active:hover{ color:#fff; }
+.gutter-num{ flex:1; text-align:right; }
+.gutter-fix{
+  flex:0 0 16px; width:16px; text-align:center; color:#75beff; font-size:13px;
+  line-height:20px; font-weight:700; cursor:pointer; border-radius:2px;
+}
+.gutter-fix:hover{ color:#fff; background:var(--accent-soft); }
+.zed-blame{
+  display:none; width:152px; flex-shrink:0; overflow:hidden; box-sizing:border-box;
+  background:#1e1e1e; border-right:1px solid var(--border); padding:10px 8px 10px 6px;
+  color:#7a7a7a; font-size:10.5px; line-height:20px; user-select:none;
+}
+.blame-line{
+  height:20px; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.blame-line.blame-fold{ color:#555; text-align:center; }
+.gutter-line:hover{ background:#2a2a2a; }
+.gutter-add{ border-left-color:#8fd19e; }
+.gutter-mod{ border-left-color:#e5c07b; }
+.gutter-del{ border-left-color:#e06c75; }
+/* LSP diagnostics: keep the gutter readable and put severity on the line number. */
+.gutter-line.gutter-diag-error{ color:#f48771; border-left-color:#f14c4c !important; }
+.gutter-line.gutter-diag-warn{ color:#e5c07b; border-left-color:#cca700 !important; }
+.gutter-line.gutter-diag-info{ color:#75beff; border-left-color:#3794ff !important; }
+/* A breakpoint: red dot on the left of the line number. */
+.gutter-bp::before{
+  content:""; position:absolute; left:2px; top:50%; transform:translateY(-50%);
+  width:8px; height:8px; border-radius:50%; background:#e51400;
+  box-shadow:0 0 3px rgba(229,20,0,0.8);
+}
+/* The line the debugger is currently stopped on. */
+.gutter-curline{ background:#3a3012; border-left-color:#e5c07b !important; }
+.gutter-curline::after{
+  content:"\25B6"; position:absolute; left:14px; top:0; color:#e5c07b; font-size:10px;
+}
+.zed-body{ position:relative; flex:1; overflow:auto; }
+.zed-highlight, .zed-textarea{
+  position:absolute; top:0; left:0; margin:0; padding:10px 12px; width:100%; min-height:100%;
+  font-family:inherit; font-size:inherit; line-height:inherit; white-space:pre; word-wrap:normal;
+  box-sizing:border-box; border:none; tab-size:2;
+}
+.zed-highlight{ color:#d4d4d4; pointer-events:none; }
+.zed-textarea{
+  background:transparent; color:transparent; caret-color:#ffffff; resize:none; outline:none;
+  overflow:hidden; -webkit-user-select:text; user-select:text;
+}
+.tok-kw{ color:#c586c0; }
+.tok-str{ color:#ce9178; }
+.tok-num{ color:#b5cea8; }
+.tok-com{ color:#6a9955; font-style:italic; }
+.tok-fn{ color:#dcdcaa; }
+.tok-pre{ color:#569cd6; }
+
+/* ---------------- presence (who else is editing) ---------------- */
+.presence-bar{
+  display:none; position:absolute; top:6px; right:10px; gap:4px; z-index:5; background:rgba(0,0,0,0.35);
+  padding:3px 6px; border-radius:10px;
+}
+.presence-dot{
+  width:9px; height:9px; border-radius:50%; border:1px solid rgba(255,255,255,0.5);
+  box-shadow:0 0 4px rgba(0,0,0,0.5);
+}
+
+/* ---------------- Generic ActionList (git status, search results, chat, anything list-like) ---------------- */
+.rw-actionlist{ overflow-y:auto; overflow-x:hidden; font-size:12px; }
+.rw-actionlist-row{
+  display:flex; align-items:center; gap:6px; padding:4px 8px; cursor:pointer;
+  border-bottom:1px solid #232325;
+}
+.rw-actionlist-row:hover{ background:var(--tag-bg-active); }
+.rw-actionlist-row.selected{ background:var(--accent-soft); }
+.rw-actionlist-badge{ font-weight:700; width:20px; text-align:center; flex-shrink:0; }
+.rw-actionlist-label{
+  flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink);
+}
+.rw-actionlist-btn{
+  font-family:var(--mono); font-size:10.5px; padding:2px 7px; border-radius:4px; flex-shrink:0;
+  border:1px solid var(--border); background:transparent; color:var(--ink-soft); cursor:pointer;
+}
+.rw-actionlist-btn:hover{ color:var(--ink); border-color:var(--border-active); background:var(--tag-bg); }
+
+/* ---------------- Generic TextBlock (diff, log, any read-only multi-line text) ---------------- */
+.rw-textblock{
+  margin:0; font-family:var(--mono); font-size:12px; line-height:17px; color:var(--ink-soft);
+  background:var(--win-bg-dim); border:1px solid var(--border); border-radius:6px; padding:8px 10px;
+  box-sizing:border-box;
+}
+.diff-add{ color:#8fd19e; }
+.diff-del{ color:#e06c75; }
+.diff-hunk{ color:#569cd6; }
+
+/* ---------------- Command palette / fuzzy file finder overlay ---------------- */
+#cmdoverlay{
+  display:none; position:fixed; inset:0; z-index:20000; background:rgba(0,0,0,0.5);
+  align-items:flex-start; justify-content:center; padding-top:12vh;
+}
+.cmdbox{
+  width:min(480px, 90vw); background:#1e1e1e; border:1px solid var(--border-active);
+  border-radius:10px; box-shadow:0 20px 60px rgba(0,0,0,.6); overflow:hidden;
+}
+.cmdinput{
+  width:100%; box-sizing:border-box; font-family:var(--mono); font-size:14px; padding:12px 14px;
+  border:none; border-bottom:1px solid var(--border); background:transparent; color:var(--ink); outline:none;
+}
+.cmdlist{ max-height:50vh; overflow:auto; }
+.cmdrow{ padding:9px 14px; font-size:12.5px; color:var(--ink); cursor:pointer; }
+.cmdrow:hover{ background:var(--accent-soft); }
+
+/* ---------------- auth gate ---------------- */
+#authgate{
+  display:none; position:fixed; inset:0; z-index:30000; background:var(--desktop);
+  align-items:center; justify-content:center;
+}
+#authgate.open{ display:flex; }
+.authbox{
+  width:min(320px, 88vw); background:var(--win-bg); border:1px solid var(--border-active);
+  border-radius:12px; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,.5); text-align:center;
+}
+.authtitle{ font-weight:700; font-size:16px; color:var(--ink); margin-bottom:6px; }
+.authhint{ font-size:11.5px; color:var(--ink-soft); margin-bottom:14px; }
+#authpass{
+  width:100%; box-sizing:border-box; font-family:var(--mono); font-size:13px; padding:9px 10px;
+  border:1px solid var(--border); border-radius:6px; background:var(--win-bg-dim); color:var(--ink);
+  outline:none; margin-bottom:10px;
+}
+#authpass:focus{ border-color:var(--accent); }
+#authbtn{
+  width:100%; font-family:var(--mono); font-size:13px; padding:9px; border-radius:6px;
+  border:1px solid var(--accent); background:var(--accent-soft); color:var(--ink); cursor:pointer;
+}
+#authbtn:hover{ background:var(--accent); color:#fff; }
+.autherror{ margin-top:10px; font-size:11.5px; color:var(--danger); min-height:14px; }
+
+
+/* ---------------- Rio Web Desktop visual layer ---------------- */
+:root{
+  --desktop:#0b1727;
+  --desktop-line:rgba(255,255,255,.035);
+  --win-bg:rgba(17,29,46,.96);
+  --win-bg-dim:#101c2b;
+  --tag-bg:rgba(29,48,72,.96);
+  --tag-bg-active:rgba(37,65,96,.98);
+  --sel:#214d7d;
+  --ink:#e5edf7;
+  --ink-soft:#92a7bf;
+  --border:rgba(167,193,220,.2);
+  --border-active:rgba(111,177,255,.72);
+  --accent:#4c9cff;
+  --accent-soft:rgba(56,132,222,.24);
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+:root[data-theme="light"]{
+  --desktop:#dce7f3; --desktop-line:rgba(31,68,108,.06); --win-bg:rgba(249,252,255,.97);
+  --win-bg-dim:#edf4fb; --tag-bg:#eaf2fb; --tag-bg-active:#dbeafa; --sel:#c7def7;
+  --ink:#152a42; --ink-soft:#607b98; --border:rgba(44,81,120,.18);
+  --border-active:#6ca8ed; --accent:#176fd0; --accent-soft:#d8eaff;
+}
+html,body{font-family:var(--sans);background:#0b1727;color:var(--ink)}
+body{
+  background-image:
+    radial-gradient(ellipse at 70% 12%,rgba(50,119,186,.35),transparent 34%),
+    radial-gradient(ellipse at 20% 85%,rgba(14,89,121,.32),transparent 42%),
+    linear-gradient(145deg,#122b48 0%,#0c1b2d 48%,#07121f 100%);
+}
+#topbar{height:46px;padding:0 12px;gap:10px;background:rgba(8,23,40,.94);border-bottom:1px solid rgba(167,193,220,.2);backdrop-filter:blur(18px);color:#eaf3ff}
+#topbar .brand{background:transparent;color:#fff;padding:0 8px 0 0;font-size:16px;letter-spacing:-.4px}
+#topbar .brand:before{content:"R";display:inline-flex;align-items:center;justify-content:center;width:25px;height:25px;margin-right:8px;border-radius:8px;background:linear-gradient(145deg,#63b7ff,#2265ce);box-shadow:0 4px 14px #246dc655}
+.menubar{display:flex;align-items:center;gap:2px;margin-left:8px}
+.menubar span{font-size:12px;color:#c0d1e5;padding:7px 9px;border-radius:6px;cursor:default;user-select:none}
+.menubar span:hover{background:#ffffff12;color:white}
+.menubar span.open{background:var(--accent-soft);color:white}
+/* Top-menu dropdown panels (File/Edit/View/Go/Run) */
+.menu-dropdown{position:fixed;top:40px;min-width:210px;max-height:70vh;overflow-y:auto;
+  background:var(--win-bg);border:1px solid var(--border-active);border-radius:9px;
+  box-shadow:0 14px 40px rgba(0,0,0,.5);padding:5px;z-index:5500;display:none}
+.menu-dropdown.open{display:block}
+.menu-item{display:flex;align-items:center;gap:9px;width:100%;box-sizing:border-box;
+  padding:8px 10px;border:0;border-radius:6px;background:none;color:#d6e6f8;font-size:12.5px;
+  text-align:left;cursor:pointer;white-space:nowrap}
+.menu-item:hover:not(:disabled){background:var(--accent-soft);color:#fff}
+.menu-item:disabled{opacity:.4;cursor:default}
+.menu-item .mi-icon{width:18px;text-align:center;flex-shrink:0}
+.menu-item .mi-key{margin-left:auto;padding-left:18px;color:#8aa0bb;font-size:11px;font-variant-numeric:tabular-nums}
+.menu-sep{height:1px;margin:5px 7px;background:var(--border)}
+.menu-label{padding:5px 10px 3px;color:#8aa0bb;font-size:10.5px;text-transform:uppercase;letter-spacing:.4px}
+#topbar .hint{font-size:11px;color:#9eb5ce}
+.workspace-pill{display:flex;align-items:center;gap:7px;border:1px solid #ffffff1c;border-radius:7px;padding:6px 9px;color:#d6e6f8;font-size:11px;white-space:nowrap}
+.status-dot,.taskbar-status-dot{width:7px;height:7px;border-radius:50%;background:#55d69e;box-shadow:0 0 9px #55d69e77;display:inline-block}
+.clock{font-size:11px;color:#c4d7eb;min-width:42px;text-align:right;font-variant-numeric:tabular-nums}
+#desktop{top:46px;bottom:58px;background-image:radial-gradient(ellipse at 74% 20%,rgba(72,133,191,.17),transparent 36%),linear-gradient(150deg,transparent 48%,rgba(2,13,25,.3));}
+#desktop:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(3,12,22,.03),rgba(3,12,22,.22));}
+.desktop-icon{padding:8px 4px;gap:7px;border:1px solid transparent;transition:background .12s,border-color .12s}
+.desktop-icon:hover{background:#ffffff13;border-color:#ffffff16}
+.desktop-icon .glyph{width:43px;height:43px;border-radius:13px;background:linear-gradient(145deg,#244c72,#132d49);border:1px solid #a9d3ff30;box-shadow:0 8px 18px #0003;font-size:21px}
+.desktop-icon .caption{font-family:var(--sans);font-size:11px;color:#eef6ff;text-shadow:0 1px 5px #000;}
+#taskbar{height:58px;padding:0 12px;gap:9px;background:rgba(7,20,35,.94);border-top:1px solid rgba(172,204,235,.18);backdrop-filter:blur(18px)}
+.taskbar-home{width:40px;height:38px;border-radius:10px;background:linear-gradient(145deg,#2f83dc,#174c91);border:1px solid #8fc5ff55;color:white;font-weight:800;box-shadow:0 5px 16px #0003}
+.taskbar-home span{display:inline-flex;width:23px;height:23px;align-items:center;justify-content:center;background:#ffffff1b;border-radius:6px}
+#taskbar-items{gap:7px}
+.taskbar-chip{max-width:190px;padding:8px 13px;border-radius:9px;background:#ffffff0a;border-color:#ffffff19;color:#b8cce1;font-family:var(--sans);font-size:12px}
+.taskbar-chip.active{background:#2466a9a8;color:white;border-color:#65b2ff9c}
+.taskbar-right{display:flex;align-items:center;gap:8px;padding:0 9px;color:#9fb6ce;font-size:11px;white-space:nowrap}
+.win{border-radius:11px;background:var(--win-bg);border-color:rgba(172,203,235,.24);box-shadow:0 18px 55px rgba(0,0,0,.38),0 2px 9px #0002;backdrop-filter:blur(16px)}
+.win.active{border-color:var(--border-active);box-shadow:0 22px 65px rgba(0,0,0,.48),0 0 0 1px #63aaff1b}
+.tag{min-height:36px;padding:7px 9px;background:var(--tag-bg);font-family:var(--sans);cursor:grab}
+.tag .label{font-size:12px;letter-spacing:.05px}
+.tag button{border-radius:6px;min-width:25px;min-height:22px;font-family:var(--sans)}
+.tag button[data-act="close"]{font-size:10px;color:#ffb4b4}
+.body{background:var(--win-bg)}
+#sidebar{background:rgba(10,25,43,.98);border-right-color:#ffffff1c;box-shadow:18px 0 60px #0004;font-family:var(--sans)}
+.sidebar-brand{display:flex;align-items:center;gap:10px;padding:8px 16px 18px;border-bottom:1px solid #ffffff13;margin-bottom:10px}
+.brand-mark{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:linear-gradient(145deg,#63b7ff,#2265ce);font-weight:800;font-size:18px;color:white}
+.sidebar-brand strong,.sidebar-brand small{display:block}.sidebar-brand strong{font-size:14px;color:#edf6ff}.sidebar-brand small{font-size:11px;color:#8fa8c4;margin-top:3px}
+.sidebar-title{font-family:var(--sans);color:#7f9ab8;font-size:10px;letter-spacing:.1em}
+.sidebar-item{font-family:var(--sans);font-size:13px;border-radius:7px;width:calc(100% - 16px);margin:1px 8px;padding:11px 12px}
+.sidebar-item:hover,.sidebar-item:active{background:#ffffff12}
+#cmenu{font-family:var(--sans);backdrop-filter:blur(16px)}
+#sweephint{border-radius:10px;background:#4b9cff20}
+.authbox{font-family:var(--sans);background:rgba(13,29,48,.97);border-color:#ffffff24;box-shadow:0 28px 90px #0008}
+.auth-logo{margin:0 auto 12px;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;background:linear-gradient(145deg,#63b7ff,#2265ce);font-size:24px;font-weight:800;color:white}
+.authtitle{font-family:var(--sans);font-size:20px}.authhint{font-family:var(--sans)}#authpass,#authbtn{font-family:var(--sans);border-radius:8px}
+@media(max-width:760px){
+  #topbar{height:44px;padding:0 8px;gap:6px} .menubar{display:none}.workspace-pill{display:none}.clock{display:none}
+  #desktop{top:44px;bottom:54px}
+  .desktop-icon{width:58px;padding:5px 1px}.desktop-icon .glyph{width:36px;height:36px;border-radius:11px;font-size:18px}.desktop-icon .caption{font-size:10px}
+  #taskbar{height:54px;padding:0 6px;gap:5px}.taskbar-chip{padding:8px 10px;max-width:125px}.taskbar-right{display:none}
+  .win{min-width:min(200px,calc(100vw - 12px));max-width:calc(100vw - 8px);border-radius:10px}
+  .tag{min-height:38px}.resize{width:20px;height:20px}
+  .zed-filetree{width:132px}.domwidgets.has-tree .zed-editor{left:132px}
+}
+@media(max-width:420px){
+  .desktop-icon{width:52px}
+  .taskbar-home{width:34px;height:34px}.taskbar-chip{max-width:105px;font-size:11px}
+  .zed-filetree{width:108px}.domwidgets.has-tree .zed-editor{left:108px}
+}
+
+
+/* Terminal input: contenteditable lets desktop and mobile keyboards send keys. */
+.terminal-window .surface {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  caret-color: var(--accent);
+}
+.terminal-window .surface:focus {
+  outline: none;
+}

@@ -1,0 +1,9 @@
+services:
+  mini-rio:
+    build: .
+    ports:
+      - "8099:8099"
+    volumes:
+      # Point this at any real git repo on your machine to browse/edit/
+      # commit it live through mini-rio. Defaults to this project itself.
+      - .:/workspace

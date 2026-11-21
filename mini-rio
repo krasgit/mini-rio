@@ -1,0 +1,179 @@
+#!/bin/sh
+# mini-rio - build and run mini-rio as a native binary using ONLY the
+# installed Kava distribution (the dist/ prefix). No Maven, no javac, no JVM
+# at run time: mini-rio is compiled straight to a native ELF executable.
+#
+#   sh ./mini-rio build      compile+link mini-rio to out/rio-server (native)
+#   sh ./mini-rio run [port] build if needed, then run the native server
+#   sh ./mini-rio demo       build mini-rio, pick a free port, and launch it
+#   sh ./mini-rio clean      remove out/
+#   sh ./mini-rio --help
+#
+# Set KAVA_HOME to a Kava dist containing bin/mini-compiler-all.jar, corelib/
+# and lib/, or pass --prefix <dir>. JDK 17+ is resolved from
+# scripts/find-jdk17.sh, JAVA_HOME, or java on PATH.
+set -eu
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPTS="$HERE/scripts"
+
+# ---- configuration ------------------------------------------------------
+PREFIX="${KAVA_HOME:-}"
+MAIN="rio.server.HttpServer"
+EXE_NAME="rio-server"
+SRC_ROOTS="rio-core/src rio-ui/src rio-apps/src rio-server/src"
+
+usage() {
+    sed -n '2,14p' "$0"
+    exit "${1:-0}"
+}
+
+# ---- parse: <command> [options] -----------------------------------------
+COMMAND="${1:-build}"
+[ "$COMMAND" = "--help" ] || [ "$COMMAND" = "-h" ] && usage 0
+shift 2>/dev/null || true
+
+RUN_PORT=8099
+RUN_WORKSPACE="."
+RUN_WS_LOG="${RIO_WS_LOG:-rio-ws.log}"
+TARGET=""
+STATIC=""
+CC=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) PREFIX="$2"; shift 2 ;;
+        --main)   MAIN="$2"; shift 2 ;;
+        --port)   RUN_PORT="$2"; shift 2 ;;
+        --workspace) RUN_WORKSPACE="$2"; shift 2 ;;
+        --target) TARGET="$2"; shift 2 ;;
+        --static) STATIC="1"; shift ;;
+        --cc)     CC="$2"; shift 2 ;;
+        -h|--help) usage 0 ;;
+        [0-9]*)   RUN_PORT="$1"; shift ;;   # bare port for `run <port>`
+        *) echo "mini-rio: unknown option: $1" >&2; usage 2 ;;
+    esac
+done
+
+JAR="$PREFIX/bin/mini-compiler-all.jar"
+
+# ---- ensure the Kava distribution exists --------------------------------
+ensure_dist() {
+    if [ -z "$PREFIX" ]; then
+        echo "mini-rio: no Kava distribution configured" >&2
+        echo "  set KAVA_HOME to a Kava dist, or pass --prefix <dir>" >&2
+        echo "  example: sh scripts/mini-mvn install --to dist in the Kava repo" >&2
+        exit 1
+    fi
+    if [ -f "$JAR" ] && [ -d "$PREFIX/corelib" ] && [ -d "$PREFIX/lib" ]; then
+        return 0
+    fi
+    echo "mini-rio: no Kava distribution at $PREFIX" >&2
+    echo "  expected bin/mini-compiler-all.jar, corelib/ and lib/" >&2
+    echo "  build one with 'sh scripts/mini-mvn install --to dist' in the Kava repo" >&2
+    exit 1
+}
+
+jdk() {
+    if [ -f "$SCRIPTS/find-jdk17.sh" ]; then
+        sh "$SCRIPTS/find-jdk17.sh"
+    elif [ -n "${JAVA_HOME:-}" ]; then
+        printf '%s\n' "$JAVA_HOME"
+    else
+        command -v java >/dev/null 2>&1 && dirname "$(dirname "$(command -v java)")" \
+            || { echo "no JDK 17+ found; set JAVA_HOME" >&2; exit 1; }
+    fi
+}
+
+do_build() {
+    ensure_dist
+    JH=$(jdk)
+    cd "$HERE"
+    SP=$(echo "$SRC_ROOTS" | tr ' ' ':')
+    SOURCES=$(find $SRC_ROOTS -name '*.java')
+    n=$(printf '%s\n' "$SOURCES" | wc -l | tr -d ' ')
+    echo "[mini-rio] compiler : $JAR"
+    echo "[mini-rio] prefix   : $PREFIX"
+    echo "[mini-rio] main     : $MAIN"
+    echo "[mini-rio] target   : ${TARGET:-host}${STATIC:+ (static)}"
+    echo "[mini-rio] compiling $n sources to a native executable..."
+    rm -rf out
+    # A long-running server must collect: nogc hits its fixed heap ceiling after a
+    # handful of sessions. Override with GC=nogc when debugging the allocator.
+    GC="${GC:-marksweep}"
+    set -- --prefix "$PREFIX" --emit exe --main "$MAIN" --gc "$GC" -sourcepath "$SP" -d out
+    [ -n "$TARGET" ] && set -- "$@" --target "$TARGET"
+    [ -n "$STATIC" ] && set -- "$@" --static
+    [ -n "$CC" ] && set -- "$@" --cc "$CC"
+    # shellcheck disable=SC2086
+    "$JH/bin/java" -jar "$JAR" "$@" $SOURCES
+    SHORT=${MAIN##*.}
+    if [ -f "out/$SHORT" ] && [ "$SHORT" != "$EXE_NAME" ]; then
+        mv "out/$SHORT" "out/$EXE_NAME"
+    fi
+    echo "[mini-rio] built -> out/$EXE_NAME"
+}
+
+do_run() {
+    [ -x "$HERE/out/$EXE_NAME" ] || do_build
+    cd "$HERE"
+    echo "[mini-rio] starting native server on port $RUN_PORT (workspace $RUN_WORKSPACE)"
+    # Everything after `--` is the Java program's args; options before it would be
+    # read by the native runtime (its --gc/--heap config), which is why the port
+    # must sit to the right of the separator.
+    exec "./out/$EXE_NAME" -- "$RUN_PORT" rio-browser "$RUN_WORKSPACE" "" "$RUN_WS_LOG"
+}
+
+do_clean() {
+    rm -rf "$HERE/out"
+    echo "[mini-rio] removed out/"
+}
+
+# Print the first free TCP port at or above $1 (default 8099). Uses the JDK the
+# build already found, so it needs no extra tools.
+free_port() {
+    start="${1:-8099}"
+    JH=$(jdk)
+    cat > "$HERE/out/.FreePort.java" 2>/dev/null <<'EOF' || { echo "$start"; return; }
+public class FreePort {
+    public static void main(String[] a) throws Exception {
+        int start = a.length > 0 ? Integer.parseInt(a[0]) : 8099;
+        for (int p = start; p < start + 200; p++) {
+            try (java.net.ServerSocket s = new java.net.ServerSocket(p)) {
+                System.out.println(p);
+                return;
+            } catch (java.io.IOException ignored) { }
+        }
+        System.out.println(start);
+    }
+}
+EOF
+    mkdir -p "$HERE/out/.fp"
+    if "$JH/bin/javac" -d "$HERE/out/.fp" "$HERE/out/.FreePort.java" 2>/dev/null; then
+        "$JH/bin/java" -cp "$HERE/out/.fp" FreePort "$start" 2>/dev/null || echo "$start"
+    else
+        echo "$start"
+    fi
+    rm -rf "$HERE/out/.FreePort.java" "$HERE/out/.fp"
+}
+
+# One command: make sure the Kava dist and the native binary exist, pick a free
+# port, and launch. Everything a first-time user needs in a single invocation.
+do_demo() {
+    do_build
+    cd "$HERE"
+    PORT=$(free_port "$RUN_PORT")
+    echo ""
+    echo "============================================================"
+    echo "  mini-rio is live:  http://localhost:$PORT"
+    echo "  workspace: $RUN_WORKSPACE   (Ctrl+C to stop)"
+    echo "============================================================"
+    exec "./out/$EXE_NAME" -- "$PORT" rio-browser "$RUN_WORKSPACE" "" "$RUN_WS_LOG"
+}
+
+case "$COMMAND" in
+    build) do_build ;;
+    run)   do_run ;;
+    demo)  do_demo ;;
+    clean) do_clean ;;
+    *) echo "mini-rio: unknown command: $COMMAND" >&2; usage 2 ;;
+esac

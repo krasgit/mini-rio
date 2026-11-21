@@ -1,0 +1,7 @@
+out/
+out-test/
+.git/
+*.zip
+
+# ...but keep the one native binary the Alpine AArch64 runtime image copies in.
+!out/rio-server

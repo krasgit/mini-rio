@@ -1,0 +1,31 @@
+# Alpine AArch64 runtime image for the natively-compiled mini-rio server.
+#
+# mini-rio is compiled to a *statically linked* aarch64 ELF by the Kava compiler
+# (`sh ./mini-rio build --target aarch64 --static`), so it embeds libc and runs on
+# musl Alpine with no JVM, no glibc and no runtime dependency beyond the kernel.
+# This image therefore just carries that binary and the browser assets.
+#
+# Build the binary on the host first (it needs the aarch64 cross toolchain and the
+# Kava dist), then build this image for arm64 — the companion script
+# `docker-alpine-aarch64.sh` does both and runs a smoke test.
+#
+#   docker buildx build --platform linux/arm64 \
+#       -f Dockerfile.alpine-aarch64 -t mini-rio:alpine-arm64 --load .
+FROM arm64v8/alpine:3.20
+
+# git only: mini-rio's GitApp shells out to it at run time. The server binary
+# itself needs nothing else — it is static.
+RUN apk add --no-cache git
+
+WORKDIR /app
+COPY out/rio-server ./rio-server
+COPY rio-browser ./rio-browser
+
+EXPOSE 8099
+# Mount a real git repo to browse/edit/commit it live; defaults to /workspace.
+VOLUME ["/workspace"]
+
+# Program args go after `--`; everything left of it configures the Kava runtime
+# (GC/heap). PORT rio-browser WORKSPACE is mini-rio's own argv.
+ENTRYPOINT ["./rio-server", "--"]
+CMD ["8099", "rio-browser", "/workspace"]

@@ -1,0 +1,62 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>rio</groupId>
+  <artifactId>mini-rio</artifactId>
+  <version>0.1.0</version>
+  <packaging>jar</packaging>
+
+  <properties>
+    <maven.compiler.source>17</maven.compiler.source>
+    <maven.compiler.target>17</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <!--
+    Zero runtime dependencies on purpose: the WebSocket handshake/framing
+    in rio-server is hand-rolled against the raw JDK socket API instead
+    of pulling in Netty / Jetty / Java-WebSocket.
+
+    This project's source layout (rio-core/src, rio-ui/src, rio-apps/src,
+    rio-server/src, vendor/corelib/src) is not Maven's standard convention,
+    so build-helper-maven-plugin registers the extra source roots below.
+    If you'd rather avoid any Maven network fetch at all, use ./build.sh
+    (plain javac) instead -- it is the tested, dependency-free path.
+  -->
+  <build>
+    <finalName>mini-rio</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.5.0</version>
+        <executions>
+          <execution>
+            <id>add-sources</id>
+            <phase>generate-sources</phase>
+            <goals><goal>add-source</goal></goals>
+            <configuration>
+              <sources>
+                <source>rio-core/src</source>
+                <source>rio-ui/src</source>
+                <source>rio-apps/src</source>
+                <source>rio-server/src</source>
+                <source>vendor/corelib/src</source>
+              </sources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifest>
+              <mainClass>rio.server.HttpServer</mainClass>
+            </manifest>
+          </archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

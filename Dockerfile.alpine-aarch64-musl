@@ -1,0 +1,70 @@
+# Genuine aarch64-alpine-linux-musl build of mini-rio.
+#
+# Unlike Dockerfile.alpine-aarch64 (which packages a static *glibc* binary built
+# on the host), this image builds everything INSIDE Alpine arm64 with the native
+# musl toolchain: the C runtime (libkava), the corelib (libmini_core) and
+# mini-rio itself. The result is a real musl binary — `ldd` shows ld-musl.
+#
+# Build it for arm64 (QEMU binfmt with the F flag required on an x86-64 host):
+#   docker buildx build --platform linux/arm64 \
+#       -f Dockerfile.alpine-aarch64-musl -t mini-rio:alpine-musl --load <context>
+#
+# NOTE: docker-alpine-aarch64-musl.sh assembles a temporary context containing
+# dist/bin/mini-compiler-all.jar, rules/, corelib/, runtime-native/ and mini-rio/
+# from KAVA_HOME and KAVA_SRC. It is not just this repository alone.
+FROM arm64v8/alpine:3.20 AS build
+
+# openjdk17 runs the Kava compiler jar; gcc/binutils/make/musl-dev are the native
+# musl toolchain the final link and the C runtime build use; git for GitApp.
+RUN apk add --no-cache openjdk17 gcc binutils make musl-dev git bash
+
+WORKDIR /src
+# Bring in exactly what the musl build needs from the repo root context.
+COPY dist/bin/mini-compiler-all.jar  kava/bin/mini-compiler-all.jar
+COPY rules/                          kava/rules/
+COPY corelib/src/                    kava/corelib/
+COPY runtime-native/                 runtime-native/
+COPY mini-rio/                       mini-rio/
+
+ENV JAVA=/usr/lib/jvm/java-17-openjdk/bin/java
+ENV JAR=/src/kava/bin/mini-compiler-all.jar
+ENV TRIPLE=aarch64-linux-gnu
+
+# 1) Native musl C runtime -> libkava.a. The Makefile uses plain gcc/ar when
+#    TARGET == $(uname -m)-linux-gnu, which on arm64 Alpine is aarch64-linux-gnu.
+RUN make -C runtime-native TARGET=$TRIPLE \
+    && mkdir -p kava/lib/$TRIPLE \
+    && cp runtime-native/../out/$TRIPLE/libmini_runtime.a kava/lib/$TRIPLE/libkava.a
+
+# 2) Corelib compiled by the Kava compiler to musl-neutral PIC objects, then
+#    archived with the native musl ar into libmini_core.a. --emit lib stops at
+#    objects, so no external linker is involved here.
+RUN mkdir -p /tmp/corelib-obj \
+    && SOURCES=$(find kava/corelib -name '*.java') \
+    && $JAVA -jar $JAR --emit lib --target aarch64 \
+         --corelib kava/corelib -d /tmp/corelib-obj $SOURCES \
+    && ar rcs kava/lib/$TRIPLE/libmini_core.a $(find /tmp/corelib-obj -name '*.o')
+
+# 3) mini-rio -> a native musl aarch64 binary, linked with the container's gcc
+#    (musl) against the musl libkava.a. Not --static: this is a real dynamic musl
+#    executable, so ld-musl resolves at run time like any native Alpine program.
+RUN cd mini-rio \
+    && SP=rio-core/src:rio-ui/src:rio-apps/src:rio-server/src \
+    && SOURCES=$(find rio-core/src rio-ui/src rio-apps/src rio-server/src -name '*.java') \
+    && mkdir -p out \
+    && $JAVA -jar $JAR --prefix /src/kava --target aarch64 --cc gcc \
+         --main rio.server.HttpServer -sourcepath $SP -d out $SOURCES \
+    && mv out/HttpServer out/rio-server
+
+# ---- runtime image: just the musl binary + assets + git -------------------
+FROM arm64v8/alpine:3.20
+# git for GitApp; libgcc provides libgcc_s.so.1, whose _Unwind_* symbols the
+# Kava runtime's exception handling links against.
+RUN apk add --no-cache git libgcc
+WORKDIR /app
+COPY --from=build /src/mini-rio/out/rio-server ./rio-server
+COPY --from=build /src/mini-rio/rio-browser ./rio-browser
+EXPOSE 8099
+VOLUME ["/workspace"]
+ENTRYPOINT ["./rio-server", "--"]
+CMD ["8099", "rio-browser", "/workspace"]

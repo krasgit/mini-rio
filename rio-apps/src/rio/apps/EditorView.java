@@ -1,0 +1,146 @@
+package rio.apps;
+
+import rio.ui.Box;
+import rio.ui.CodeEditorWidget;
+
+import java.util.Map;
+
+/**
+ * Reusable code-editor view backed by {@link CodeEditorWidget}. It owns the
+ * collaboration port and file resolution, so an IdeApp can embed a full
+ * editor without depending on {@link ZedEditor}'s window-specific Map state.
+ */
+public class EditorView implements View {
+
+    private final Collab collab;
+    private final Collab.ChangeListener listener;
+    private final long sessionId;
+    private final String color;
+
+    private Host host;
+    private CodeEditorWidget editor;
+
+    public EditorView(Collab collab, Collab.ChangeListener listener, long sessionId, String color) {
+        this.collab = collab;
+        this.listener = listener;
+        this.sessionId = sessionId;
+        this.color = color;
+    }
+
+    @Override public String id() { return "editor"; }
+    @Override public String title() { return "Editor"; }
+
+    @Override
+    public void build(Box root, Host host) {
+        this.host = host;
+
+        CodeEditorWidget.CollabPort port = new CodeEditorWidget.CollabPort() {
+            @Override public String getContent(String path) {
+                Vfs.Node n = resolve(path);
+                return n == null || n.content == null ? "" : n.content;
+            }
+            @Override public void setContent(String path, String value) {
+                Vfs.Node n = resolve(path);
+                if (n != null) {
+                    n.content = value;
+                    collab.persist(path, value);
+                    collab.broadcastChange(path, listener, host.windowId());
+                }
+            }
+            @Override public void subscribe(String path) {
+                collab.subscribe(path, listener, host.windowId(), sessionId, color);
+            }
+            @Override public void unsubscribe(String path) {
+                collab.unsubscribe(path, listener, host.windowId());
+            }
+            @Override public String language(String path) { return languageFor(path); }
+            @Override public String gutterMarks(String path) {
+                if (collab.root == null) return "";
+                String rel = path.startsWith("/") ? path.substring(1) : path;
+                StringBuilder sb = new StringBuilder();
+                for (Map.Entry<Integer, Character> e : GitDiffUtil.gutterMarks(collab.root, rel).entrySet()) {
+                    sb.append(e.getKey()).append(',').append(e.getValue()).append(';');
+                }
+                return sb.toString();
+            }
+            @Override public String viewers(String path) {
+                StringBuilder sb = new StringBuilder();
+                for (Collab.Viewer v : collab.viewers(path, sessionId)) {
+                    sb.append(v.sessionId).append(',').append(v.color).append(';');
+                }
+                return sb.toString();
+            }
+            @Override public String blame(String path) {
+                if (collab.root == null) return "";
+                String rel = path.startsWith("/") ? path.substring(1) : path;
+                return GitBlameUtil.blameBlob(collab.root, rel);
+            }
+        };
+
+        editor = new CodeEditorWidget(port);
+        editor.style("width", "100%").style("height", "100%");
+        editor.onOpenRequest(path -> {
+            Vfs.Node n = resolve(path);
+            if (n != null && !n.dir) editor.openFile(path, n.name);
+        });
+        root.add(editor, 1);
+    }
+
+    public CodeEditorWidget editor() { return editor; }
+
+    public String boundPath() { return editor == null ? "" : editor.getBoundPath(); }
+
+    public void openFile(Vfs.Node file, int line) {
+        if (editor == null || file == null || file.dir) return;
+        editor.openFile(Vfs.path(file), file.name);
+        if (line > 0) editor.jumpToLine(line);
+    }
+
+    public void openFile(String path, String name) {
+        if (editor != null) editor.openFile(path, name);
+    }
+
+    public void jumpToLine(int line) {
+        if (editor != null) editor.jumpToLine(line);
+    }
+
+    public java.util.Set<Integer> breakpointsFor(String path) {
+        return editor == null ? java.util.Set.of() : editor.breakpointsFor(path);
+    }
+
+    public void setDebugLine(String path, int line) {
+        if (editor != null) editor.setDebugLine(path, line);
+    }
+
+    public void onBreakpointToggle(java.util.function.BiConsumer<String, Integer> l) {
+        if (editor != null) editor.onBreakpointToggle(l);
+    }
+
+    public void onDebugRequest(java.util.function.Consumer<String> l) {
+        if (editor != null) editor.onDebugRequest(l);
+    }
+
+    @Override
+    public void unmount() {
+        if (editor != null) editor.cleanup();
+    }
+
+    private Vfs.Node resolve(String path) {
+        Vfs.Node cur = collab.vfs.root;
+        for (String seg : path.split("/")) {
+            if (seg.isEmpty()) continue;
+            if (cur.children == null) return null;
+            cur = cur.children.get(seg);
+            if (cur == null) return null;
+        }
+        return cur;
+    }
+
+    private static String languageFor(String path) {
+        if (path.endsWith(".c") || path.endsWith(".h")) return "c";
+        if (path.endsWith(".java")) return "java";
+        if (path.endsWith(".js")) return "js";
+        if (path.endsWith(".rc") || path.endsWith(".sh")) return "shell";
+        return "text";
+    }
+}

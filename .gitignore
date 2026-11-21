@@ -1,0 +1,13 @@
+out/
+out-test/
+out-fp/
+rio-ws.log
+.rio-layouts/
+*.class
+*.o
+*.s
+*.a
+*.so
+*.dylib
+*.exe
+*.zip

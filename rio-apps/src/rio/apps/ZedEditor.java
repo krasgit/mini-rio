@@ -1,0 +1,244 @@
+package rio.apps;
+
+import rio.core.KeyEvent;
+import rio.core.MouseEvent;
+import rio.core.Window;
+import rio.ui.CodeEditorWidget;
+import rio.ui.FileTreeWidget;
+import rio.ui.Panel;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A Zed-inspired code editor. This class no longer builds any wire
+ * strings itself -- it only composes a {@link Panel} out of a
+ * {@link CodeEditorWidget} (index 0, the widget the client targets for
+ * tab and debug actions) and a {@link FileTreeWidget} (index 1, which
+ * handles its own file-open actions). All the wire format / DOM rendering lives in rio-ui and
+ * rio.js, shared with any other app that wants a code editor or a file
+ * tree -- ZedEditor itself is just Java composition, same as WidgetDemo.
+ */
+public class ZedEditor implements App, DomApp {
+
+    private final Collab collab;
+    private final Collab.ChangeListener listener;
+    private final long sessionId;
+    private final String color;
+
+    private final Map<Long, Panel> panels = new HashMap<>();
+    private final Map<Long, CodeEditorWidget> editors = new HashMap<>();
+    private final Map<Long, WorkspaceOps> ops = new HashMap<>();
+    private ToastSink toastSink;
+
+    public void setToastSink(ToastSink sink) { this.toastSink = sink; }
+
+    public ZedEditor(Collab collab, Collab.ChangeListener listener, long sessionId, String color) {
+        this.collab = collab;
+        this.listener = listener;
+        this.sessionId = sessionId;
+        this.color = color;
+    }
+
+    public void openFile(Window w, Vfs.Node file) {
+        ensurePanel(w);
+        editors.get(w.id).openFile(Vfs.path(file), file.name);
+    }
+
+    public void jumpToLine(Window w, int line) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.jumpToLine(line);
+    }
+
+    /** Register a breakpoint-toggle listener for this window's editor (path, 1-based line). */
+    public void setBreakpointListener(Window w, java.util.function.BiConsumer<String, Integer> l) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.onBreakpointToggle(l);
+    }
+
+    /** All breakpoints currently set in this window's editor, keyed by file path (1-based lines). */
+    public java.util.Map<String, java.util.Set<Integer>> allBreakpoints(Window w) {
+        java.util.Map<String, java.util.Set<Integer>> out = new java.util.HashMap<>();
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) {
+            String path = e.getBoundPath();
+            if (!path.isEmpty()) out.put(path, e.breakpointsFor(path));
+        }
+        return out;
+    }
+
+    /** Highlight the current execution line in this window's editor (line &lt;= 0 clears). */
+    public void setDebugLine(Window w, String path, int line) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.setDebugLine(path, line);
+    }
+
+    /** Register a "debug the current file" listener for this window's editor. */
+    public void onDebugRequest(Window w, java.util.function.Consumer<String> listener) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.onDebugRequest(listener);
+    }
+
+    /** Path of the file currently bound in this window's editor, or "" if none (untitled). */
+    public String getBoundPath(Window w) {
+        CodeEditorWidget e = editors.get(w.id);
+        return e == null ? "" : e.getBoundPath();
+    }
+
+    @Override public String name() { return "zed"; }
+
+    @Override
+    public void onOpen(Window w) { ensurePanel(w); }
+
+    private void ensurePanel(Window w) {
+        if (panels.containsKey(w.id)) return;
+
+        CodeEditorWidget.CollabPort port = new CodeEditorWidget.CollabPort() {
+            @Override public String getContent(String path) {
+                Vfs.Node n = resolve(path);
+                return n == null || n.content == null ? "" : n.content;
+            }
+            @Override public void setContent(String path, String value) {
+                Vfs.Node n = resolve(path);
+                if (n != null) {
+                    n.content = value;
+                    collab.persist(path, value);
+                    collab.broadcastChange(path, listener, w.id);
+                }
+            }
+            @Override public void subscribe(String path) { collab.subscribe(path, listener, w.id, sessionId, color); }
+            @Override public void unsubscribe(String path) { collab.unsubscribe(path, listener, w.id); }
+            @Override public String language(String path) { return languageFor(path); }
+            @Override public String gutterMarks(String path) {
+                if (collab.root == null) return "";
+                String rel = path.startsWith("/") ? path.substring(1) : path;
+                StringBuilder sb = new StringBuilder();
+                for (Map.Entry<Integer, Character> e : GitDiffUtil.gutterMarks(collab.root, rel).entrySet()) {
+                    sb.append(e.getKey()).append(',').append(e.getValue()).append(';');
+                }
+                return sb.toString();
+            }
+            @Override public String viewers(String path) {
+                StringBuilder sb = new StringBuilder();
+                for (Collab.Viewer v : collab.viewers(path, sessionId)) {
+                    sb.append(v.sessionId).append(',').append(v.color).append(';');
+                }
+                return sb.toString();
+            }
+            @Override public String blame(String path) {
+                if (collab.root == null) return "";
+                String rel = path.startsWith("/") ? path.substring(1) : path;
+                return GitBlameUtil.blameBlob(collab.root, rel);
+            }
+        };
+
+        CodeEditorWidget editor = new CodeEditorWidget(port);
+        editor.onOpenRequest(path -> {
+            Vfs.Node n = resolve(path);
+            if (n != null && !n.dir) editor.openFile(path, n.name);
+        });
+
+        final WorkspaceOps fs = new WorkspaceOps(collab, new WorkspaceOps.Reporter() {
+            @Override public void info(String text) { toast(w, text, "info"); }
+            @Override public void error(String text) { toast(w, text, "error"); }
+        });
+        ops.put(w.id, fs);
+        FileTreeWidget tree = new FileTreeWidget(wrap(collab.vfs.root), path -> {
+            Vfs.Node n = resolve(path);
+            if (n != null && !n.dir) editor.openFile(path, n.name);
+        }, new FileTreeWidget.Handler() {
+            @Override public void create(String parentPath, String name, boolean dir) {
+                fs.create(parentPath, name, dir);
+            }
+            @Override public void rename(String path, String newName) { fs.rename(path, newName); }
+            @Override public void duplicate(String path) { fs.duplicate(path); }
+            @Override public void remove(String path) { fs.remove(path); }
+            @Override public void paste(String source, String target, boolean move) {
+                fs.paste(source, target, move);
+            }
+            @Override public void external(String path, String how) { fs.openExternal(path, how); }
+            @Override public void find(String path) {
+                toast(w, "Find in Folder is available in the IDE workbench", "info");
+            }
+            @Override public void addFolder(String path) { fs.addFolder(path); }
+            @Override public void undo() { fs.undo(); }
+            @Override public void redo() { fs.redo(); }
+            @Override public boolean canUndo() { return fs.canUndo(); }
+            @Override public boolean canRedo() { return fs.canRedo(); }
+        });
+
+        Panel panel = new Panel();
+        panel.add(editor); // index 0 -- tab/debug actions target this editor widget
+        panel.add(tree);   // index 1
+
+        panels.put(w.id, panel);
+        editors.put(w.id, editor);
+    }
+
+    @Override public void onKey(Window w, KeyEvent e) { /* editing happens client-side, in the textarea */ }
+    @Override public void onMouse(Window w, MouseEvent e) { /* clicks happen client-side */ }
+
+    @Override
+    public void onClose(Window w) {
+        CodeEditorWidget e = editors.remove(w.id);
+        if (e != null) e.cleanup();
+        panels.remove(w.id);
+        ops.remove(w.id);
+    }
+
+    @Override
+    public String describeWidgets(Window w) {
+        Panel p = panels.get(w.id);
+        return p == null ? "" : p.describeAll();
+    }
+
+    @Override
+    public void action(Window w, int widgetId, String op, String value) {
+        Panel p = panels.get(w.id);
+        if (p != null) p.action(widgetId, op, value);
+    }
+
+    private Vfs.Node resolve(String path) {
+        Vfs.Node cur = collab.vfs.root;
+        for (String seg : path.split("/")) {
+            if (seg.isEmpty()) continue;
+            if (cur.children == null) return null;
+            cur = cur.children.get(seg);
+            if (cur == null) return null;
+        }
+        return cur;
+    }
+
+    private static FileTreeWidget.TreeNode wrap(Vfs.Node node) {
+        return new FileTreeWidget.TreeNode() {
+            @Override public String name() { return node.name; }
+            @Override public boolean isDir() { return node.dir; }
+            @Override public String path() { return Vfs.path(node); }
+            @Override public Iterable<? extends FileTreeWidget.TreeNode> children() {
+                List<FileTreeWidget.TreeNode> out = new ArrayList<>();
+                synchronized (node.children) {
+                    for (Vfs.Node c : node.children.values()) out.add(wrap(c));
+                }
+                return out;
+            }
+        };
+    }
+
+    private void toast(Window w, String text, String kind) {
+        if (toastSink != null) toastSink.toast(w, text, kind);
+    }
+
+    private static String languageFor(String path) {
+        if (path.endsWith(".c") || path.endsWith(".h")) return "c";
+        if (path.endsWith(".java")) return "java";
+        if (path.endsWith(".js")) return "js";
+        if (path.endsWith(".rc") || path.endsWith(".sh")) return "shell";
+        return "text";
+    }
+}

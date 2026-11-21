@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#141414">
+<title>Rio Web Desktop</title>
+<link rel="stylesheet" href="rio.css">
+</head>
+<body>
+  <div id="topbar">
+    <button class="iconbtn" id="menubtn" title="меню" aria-label="меню">☰</button>
+    <div class="brand">Rio</div>
+    <div class="menubar" id="menubar" aria-label="Desktop menu"><span class="menu-top" data-menu="file" tabindex="0">File</span><span class="menu-top" data-menu="edit" tabindex="0">Edit</span><span class="menu-top" data-menu="view" tabindex="0">View</span><span class="menu-top" data-menu="go" tabindex="0">Go</span><span class="menu-top" data-menu="run" tabindex="0">Run</span></div>
+    <div class="spacer"></div>
+    <div class="workspace-pill"><span class="status-dot"></span><span>Workspace: default</span></div>
+    <div id="connstate" class="hint">свързване...</div>
+    <div id="clock" class="clock" aria-label="Час"></div>
+    <button class="iconbtn" id="shortcutsbtn" title="Keyboard shortcuts" aria-label="shortcuts">?</button>
+  </div>
+
+  <div id="sidebar-backdrop"></div>
+  <div id="sidebar">
+    <div class="sidebar-brand"><span class="brand-mark">R</span><div><strong>Rio Desktop</strong><small>Web workspace</small></div></div>
+    <div class="sidebar-title">Приложения</div>
+    <nav id="sidebar-nav"></nav>
+    <div class="sidebar-title">Друго</div>
+    <nav id="sidebar-extra">
+      <button class="sidebar-item" id="sidebar-shortcuts">⌨️ &nbsp;Keyboard shortcuts</button>
+      <button class="sidebar-item" id="sidebar-theme">🌗 &nbsp;Toggle theme</button>
+      <button class="sidebar-item" id="sidebar-export">⬇️ &nbsp;Export workspace (.zip)</button>
+    </nav>
+  </div>
+
+  <div id="desktop">
+    <div id="desktop-icons"></div>
+  </div>
+
+  <div id="sweephint"></div>
+  <div id="cmenu"></div>
+
+  <div id="taskbar">
+    <button class="taskbar-home" id="taskbar-home" title="покажи десктопа" aria-label="Покажи десктопа"><span>R</span></button>
+    <div id="taskbar-items"></div>
+    <div class="taskbar-right"><span class="taskbar-status-dot"></span><span>Rio</span></div>
+  </div>
+
+  <div id="authgate">
+    <div class="authbox">
+      <div class="auth-logo">R</div><div class="authtitle">Rio Web Desktop</div>
+      <div class="authhint">workspace passcode (остави празно, ако няма)</div>
+      <input id="authpass" type="password" autocomplete="off" spellcheck="false">
+      <button id="authbtn" type="button">Свържи се</button>
+      <div id="autherror" class="autherror"></div>
+    </div>
+  </div>
+
+  <script src="rio.js"></script>
+</body>
+</html>
