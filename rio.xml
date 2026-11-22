@@ -24,6 +24,7 @@
   <dependencies>
     <dependency name="mini-mvn" repository="krasgit/mini-mvn" ref="main" kind="engine"/>
     <dependency name="mini-compiler" repository="krasgit/mini-compiler" ref="main" kind="kava-dist" install="kava"/>
+    <dependency name="mini-lsp" repository="krasgit/mini-lsp" ref="main" kind="lsp-jar"/>
   </dependencies>
 
   <artifacts>
