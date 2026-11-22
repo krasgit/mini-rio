@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rio xmlns="urn:mini:rio:project" format="1">
+  <name>mini-rio</name>
+  <repository>krasgit/mini-rio</repository>
+  <ref>main</ref>
+  <defaultRuntime>java</defaultRuntime>
+  <defaultPlatform>default</defaultPlatform>
+
+  <run main="rio.server.HttpServer" browser="rio-browser" port="8099" workspace="."/>
+
+  <platforms>
+    <platform name="default" runtime="java"/>
+    <platform name="arm" runtime="native" target="aarch64" cc="gcc"/>
+    <platform name="x86" runtime="native" target="x86-64"/>
+  </platforms>
+
+  <profiles>
+    <profile name="debug" runtime="java" noOpt="true"/>
+    <profile name="release" runtime="java"/>
+    <profile name="static" runtime="native" static="true" gc="marksweep"/>
+    <profile name="dynamic" runtime="native" gc="marksweep"/>
+  </profiles>
+
+  <dependencies>
+    <dependency name="mini-mvn" repository="krasgit/mini-mvn" ref="main" kind="engine"/>
+    <dependency name="mini-compiler" repository="krasgit/mini-compiler" ref="main" kind="kava-dist" install="kava"/>
+  </dependencies>
+
+  <artifacts>
+    <artifact id="java-classes" path="out"/>
+    <artifact id="java-browser" path="rio-browser"/>
+    <artifact id="native-server" path="out/rio-server"/>
+  </artifacts>
+</rio>
