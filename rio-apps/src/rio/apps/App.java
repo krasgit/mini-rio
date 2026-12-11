@@ -18,4 +18,10 @@ public interface App {
 
     /** Called right before a window closes, so an app can release resources (e.g. Collab subscriptions). */
     default void onClose(Window window) {}
+
+    /** App-specific state to persist with this window's layout snapshot (empty = none). */
+    default String layoutState(Window window) { return ""; }
+
+    /** Restore state previously returned by {@link #layoutState(Window)}; called after onOpen. */
+    default void restoreLayout(Window window, String state) { }
 }

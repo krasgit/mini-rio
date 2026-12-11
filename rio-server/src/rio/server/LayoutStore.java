@@ -32,12 +32,18 @@ public final class LayoutStore {
         public final String title;
         public final int x, y, w, h;
         public final String boundPath; // only meaningful for "zed" windows; empty otherwise
+        public final String layout;    // optional app-specific state (e.g. IdeApp panel sizes)
 
         public WinSnapshot(String app, int x, int y, int w, int h, String boundPath) {
             this(app, app, x, y, w, h, boundPath);
         }
 
         public WinSnapshot(String app, String title, int x, int y, int w, int h, String boundPath) {
+            this(app, title, x, y, w, h, boundPath, "");
+        }
+
+        public WinSnapshot(String app, String title, int x, int y, int w, int h,
+                           String boundPath, String layout) {
             this.app = app;
             this.title = title == null || title.isEmpty() ? app : title;
             this.x = x;
@@ -45,6 +51,7 @@ public final class LayoutStore {
             this.w = w;
             this.h = h;
             this.boundPath = boundPath == null ? "" : boundPath;
+            this.layout = layout == null ? "" : layout;
         }
     }
 
@@ -64,7 +71,7 @@ public final class LayoutStore {
         if (file == null) return;
         try {
             Files.createDirectories(directory);
-            StringBuilder out = new StringBuilder("# rio-layout 2\n");
+            StringBuilder out = new StringBuilder("# rio-layout 3\n");
             for (WinSnapshot snap : snaps) {
                 out.append(Wire.encode(snap.app)).append(' ')
                         .append(snap.x).append(' ')
@@ -72,7 +79,8 @@ public final class LayoutStore {
                         .append(snap.w).append(' ')
                         .append(snap.h).append(' ')
                         .append(Wire.encode(snap.boundPath)).append(' ')
-                        .append(Wire.encode(snap.title)).append('\n');
+                        .append(Wire.encode(snap.title)).append(' ')
+                        .append(Wire.encode(snap.layout)).append('\n');
             }
             Files.writeString(file, out.toString(), StandardCharsets.UTF_8);
         } catch (IOException | RuntimeException ignored) {
@@ -108,16 +116,17 @@ public final class LayoutStore {
                     line = line.substring(0, line.length() - 1);
                 }
                 if (line.isEmpty() || line.startsWith("#")) continue;
-                String[] parts = line.split(" ", 7);
+                String[] parts = line.split(" ", 8);
                 if (parts.length < 5) continue;
                 String boundPath = parts.length >= 6 ? parts[5] : "";
                 String app = Wire.decode(parts[0]);
                 String title = parts.length >= 7 ? Wire.decode(parts[6]) : app;
+                String layout = parts.length >= 8 ? Wire.decode(parts[7]) : "";
                 try {
                     out.add(new WinSnapshot(app, title,
                             Integer.parseInt(parts[1]), Integer.parseInt(parts[2]),
                             Integer.parseInt(parts[3]), Integer.parseInt(parts[4]),
-                            Wire.decode(boundPath)));
+                            Wire.decode(boundPath), layout));
                 } catch (RuntimeException ignored) {
                     // skip a corrupt row, keep the rest of the desktop
                 }

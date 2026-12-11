@@ -50,6 +50,11 @@ public class IdeApp implements App, DomApp {
         Scene scene;
         String side = "files";
         String dock = "";
+        // Persisted panel sizes (CSS px). Mirrored by the browser, but the
+        // server is authoritative when a fresh client connects.
+        int sideWidth = 280;
+        int dockWidth = 380;
+        int terminalHeight = 190;
 
         State(Window w) { this.window = w; }
     }
@@ -278,10 +283,12 @@ public class IdeApp implements App, DomApp {
         s.activity.style("width", "52px").style("flex", "0 0 52px");
 
         Box side = new Box("column", 0);
-        side.style("width", "280px").style("flex", "0 0 280px");
+        side.style("width", s.sideWidth + "px").style("flex", "0 0 " + s.sideWidth + "px");
         Box panel = s.panels.get(s.side);
         if (panel != null) side.add(panel, 1);
 
+        s.terminal.style("height", s.terminalHeight + "px")
+                .style("flex", "0 0 " + s.terminalHeight + "px");
         Split main = new Split("column", s.editorBox, 1, s.terminal, 0);
         main.style("min-height", "0");
 
@@ -291,7 +298,7 @@ public class IdeApp implements App, DomApp {
 
         if (!s.dock.isEmpty()) {
             Box dock = new Box("column", 0);
-            dock.style("width", "380px").style("flex", "0 0 380px");
+            dock.style("width", s.dockWidth + "px").style("flex", "0 0 " + s.dockWidth + "px");
             Box dockPanel = "debug".equals(s.dock) ? s.debugBox : s.agentsBox;
             if (dockPanel != null) dock.add(dockPanel, 1);
             work.add(dock, 0);
@@ -329,6 +336,52 @@ public class IdeApp implements App, DomApp {
         if (s.agents != null) s.agents.unmount();
     }
 
+    /** Persist the workbench split sizes (and open panels) with the window layout. */
+    @Override
+    public String layoutState(Window w) {
+        State s = states.get(w.id);
+        if (s == null) return "";
+        return "side=" + s.sideWidth + ";dock=" + s.dockWidth
+                + ";terminal=" + s.terminalHeight + ";sidePanel=" + s.side
+                + ";dockPanel=" + s.dock;
+    }
+
+    @Override
+    public void restoreLayout(Window w, String state) {
+        State s = states.get(w.id);
+        if (s == null || state == null) return;
+        for (String part : state.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            String key = part.substring(0, eq);
+            String value = part.substring(eq + 1);
+            try {
+                switch (key) {
+                    case "side": s.sideWidth = clamp(Integer.parseInt(value), 160, 600); break;
+                    case "dock": s.dockWidth = clamp(Integer.parseInt(value), 240, 900); break;
+                    case "terminal": s.terminalHeight = clamp(Integer.parseInt(value), 80, 720); break;
+                    case "sidePanel":
+                        if (s.panels.containsKey(value)) {
+                            s.side = value;
+                            s.activity.setActive(value);
+                        }
+                        break;
+                    case "dockPanel":
+                        if ("debug".equals(value) || "agents".equals(value)) {
+                            ensureDockView(s, value);
+                            s.dock = value;
+                            s.activity.setActive(value);
+                        }
+                        break;
+                    default: break;
+                }
+            } catch (NumberFormatException ignored) {
+                // ignore a corrupt field, keep the rest
+            }
+        }
+        rebuild(s);
+    }
+
     @Override
     public String describeWidgets(Window w) {
         State s = states.get(w.id);
@@ -343,7 +396,37 @@ public class IdeApp implements App, DomApp {
     @Override
     public void action(Window w, int widgetId, String op, String value) {
         State s = states.get(w.id);
-        if (s != null && s.scene != null) s.scene.action(widgetId, op, value);
+        if (s != null && s.scene != null) {
+            if ("panel-resize".equals(op)) {
+                applyPanelResize(s, value);
+                return;
+            }
+            s.scene.action(widgetId, op, value);
+        }
+    }
+
+    /** value = "side:320" | "dock:420" | "terminal:240" from the browser dividers. */
+    private void applyPanelResize(State s, String value) {
+        if (value == null) return;
+        int sep = value.indexOf(':');
+        if (sep <= 0) return;
+        int px;
+        try {
+            px = Integer.parseInt(value.substring(sep + 1).trim());
+        } catch (NumberFormatException e) {
+            return;
+        }
+        switch (value.substring(0, sep)) {
+            case "side": s.sideWidth = clamp(px, 160, 600); break;
+            case "dock": s.dockWidth = clamp(px, 240, 900); break;
+            case "terminal": s.terminalHeight = clamp(px, 80, 720); break;
+            default: return;
+        }
+        rebuild(s);
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private Vfs.Node resolve(String path) {

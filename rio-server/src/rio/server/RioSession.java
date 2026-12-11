@@ -99,6 +99,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
                 if (file != null && !file.dir) ((ZedEditor) app).openFile(win, file);
             }
             if (app instanceof ZedEditor) attachDebugHooks(win, (ZedEditor) app);
+            if (!snap.layout.isEmpty()) app.restoreLayout(win, snap.layout);
             sendWin(win);
             sendSurface(win);
             if (app instanceof DomApp) sendWidgets(win);
@@ -113,7 +114,8 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
             App app = appOf.get(w.id);
             if (app == null) continue;
             String boundPath = app instanceof ZedEditor ? ((ZedEditor) app).getBoundPath(w) : "";
-            snaps.add(new LayoutStore.WinSnapshot(app.name(), w.title, w.x, w.y, w.w, w.h, boundPath));
+            snaps.add(new LayoutStore.WinSnapshot(app.name(), w.title, w.x, w.y, w.w, w.h,
+                    boundPath, app.layoutState(w)));
         }
         LayoutStore.INSTANCE.save(clientId, snaps);
     }
@@ -298,6 +300,9 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
                             && ("open".equals(op) || "switchtab".equals(op) || "closetab".equals(op))) {
                         saveSnapshot();
                     }
+                    // Panel sizes live in the app state loaded on reconnect; persist
+                    // them right away so a crash doesn't lose the last drag.
+                    if ("panel-resize".equals(op)) saveSnapshot();
                 }
                 break;
             }

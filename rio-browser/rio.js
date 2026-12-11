@@ -641,6 +641,38 @@
     return panes.terminal;
   }
 
+  // Sizes come from IdeApp.State via the normal inline styles. Adopt them on
+  // the first layout of a window so a fresh browser starts with the server's
+  // persisted sizes, not just the built-in defaults.
+  function wirePanelSize(el, key) {
+    if (!el) return 0;
+    const raw = key === "terminal" ? (el.style.height || el.style.flex) : (el.style.width || el.style.flex);
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function adoptServerSizes(w, panes) {
+    if (w._rwSizesSynced) return;
+    w._rwSizesSynced = true;
+    const wire = {
+      side: wirePanelSize(panes.side, "side"),
+      dock: wirePanelSize(panes.dock, "dock"),
+      terminal: wirePanelSize(panes.terminal, "terminal"),
+    };
+    Object.keys(wire).forEach((key) => {
+      if (wire[key] > 0) panelSizes[key] = wire[key];
+    });
+    savePanelSizes();
+  }
+
+  function sendPanelSize(w, el, key) {
+    if (!w || !el) return;
+    const wid = el._rwWidgetId;
+    if (wid === undefined) return;
+    send("ACTION id=" + w.id + " widget=" + wid +
+      " op=panel-resize value=" + key + ":" + Math.round(panelSizes[key]));
+  }
+
   function bindSplitter(handle) {
     let drag = null;
 
@@ -691,6 +723,9 @@
           if (el._syncEditorSize) el._syncEditorSize();
           if (el._syncScroll) el._syncScroll();
         });
+        // Persist in IdeApp.State too, so a reconnect or server restart gets
+        // the size back even when localStorage is unavailable.
+        sendPanelSize(w, handle._rwTarget, handle._rwKey);
         applyLayout(w);
       }
     }
@@ -703,6 +738,7 @@
       const key = handle._rwKey;
       panelSizes[key] = LAYOUT_DEFAULTS[key];
       savePanelSizes();
+      sendPanelSize(handle._rwWindow, handle._rwTarget, key);
       applyLayout(handle._rwWindow);
     });
   }
@@ -732,6 +768,7 @@
   function applyLayout(w) {
     const panes = workbenchPanes(w);
     if (!panes) return;
+    adoptServerSizes(w, panes);
     applyPanelSize(panes.side, "side", panes);
     applyPanelSize(panes.dock, "dock", panes);
     applyPanelSize(panes.terminal, "terminal", panes);
@@ -774,6 +811,7 @@
         el._rwType = type;
         w.domWidgets.set(wid, el);
       }
+      el._rwWidgetId = wid;
 
       // Nested widgets: Box/Split set parent=<id>; append in wire order.
       const hasParent = wkv.parent !== undefined;

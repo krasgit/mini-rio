@@ -508,9 +508,14 @@ Layout-ът е изцяло сървърен. `rio-ui` добавя `Scene`, `Bo
 което `Scene.describeAll()` сериализира в същия един-ред-на-widget wire формат, плюс
 `parent=` и `grow=`. Клиентът само строи flex DOM контейнери; не решава IDE layout.
 Изключение са размерите на панелите: gutter-ите между sidebar/dock/terminal се
-дърпат в браузъра, записват се в `localStorage` (`rio.layout`) и се прилагат след
-всеки сървърен repaint, за да не ги нулира `describeWidgets()`. Double-click на
-gutter връща default размера (280 / 380 / 190 px).
+дърпат в браузъра, пращат се към сървъра (`panel-resize`) и се пазят в
+`IdeApp.State`. `IdeApp.layoutState()` ги включва в layout snapshot-а на клиента
+(`<workspace>/.rio-layouts/<client>.layout`), така че оцеляват reconnect и рестарт
+на сървъра. `rebuild()` ги връща като inline `flex`/`width`/`height`, а
+клиентът ги прилага след всеки сървърен repaint, за да не ги нулира
+`describeWidgets()`. `localStorage` (`rio.layout`) е само локално кеширано
+огледало за първоначалния paint. Double-click на gutter връща default размера
+(280 / 380 / 190 px).
 Всеки панел е reusable `View` (`EditorView`, `GitView`, `SearchView`, `ChatView`,
 `DebuggerView`, `AgentsView`) с `View.Host` за `repaint`/`toast`/`openFile`, така че
 същият view работи и в самостоятелен прозорец, и в dock-а на `IdeApp`.
