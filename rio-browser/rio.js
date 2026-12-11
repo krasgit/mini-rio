@@ -1386,7 +1386,7 @@
     } else if (type === "filetree") {
       el = document.createElement("div");
       el.className = "zed-filetree";
-      el._collapsed = new Set(); // paths currently collapsed
+      el._expanded = new Set(); // paths currently expanded; empty => every directory starts collapsed
       el._selectedPaths = new Set();
       el._selectedPath = null;
     } else if (type === "actionlist") {
@@ -1413,7 +1413,7 @@
         input.value = "";
       });
       el.addEventListener("click", (ev) => {
-        if (ev.target !== input) input.focus();
+        if (ev.target !== input && !hasSelectionWithin(el)) input.focus();
       });
     } else if (type === "activitybar") {
       el = document.createElement("div");
@@ -1819,6 +1819,24 @@
       .join("\n");
   }
 
+  // Ancestor directory paths of a Vfs-style path ("/project/app/src/Main.java"
+  // -> ["/project", "/project/app", "/project/app/src"]).
+  function treeAncestors(path) {
+    const parts = String(path || "").split("/").filter(Boolean);
+    const out = [];
+    for (let i = 1; i < parts.length; i++) out.push("/" + parts.slice(0, i).join("/"));
+    return out;
+  }
+
+  // A row is visible only when every ancestor directory is expanded.
+  function treePathHidden(path, expanded) {
+    const ancestors = treeAncestors(path);
+    for (let i = 0; i < ancestors.length; i++) {
+      if (!expanded.has(ancestors[i])) return true;
+    }
+    return false;
+  }
+
   function renderFileTree(el, treeText, w, wid, canUndo, canRedo) {
     const entries = treeText.split(";").filter(Boolean).map((line) => {
       const [depth, kind, path, name] = line.split(",");
@@ -1837,10 +1855,7 @@
     const cutPaths = treeClip && treeClip.cut ? new Set(treeClip.entries.map((x) => x.path)) : null;
     el.innerHTML = "";
     entries.forEach((ent) => {
-      let hidden = false;
-      el._collapsed.forEach((cp) => {
-        if (ent.path !== cp && ent.path.indexOf(cp + "/") === 0) hidden = true;
-      });
+      const hidden = treePathHidden(ent.path, el._expanded);
       const row = document.createElement("div");
       row.className = "row" + (ent.dir ? " dir" : "") + (hidden ? " hidden" : "") +
         (el._selectedPaths.has(ent.path) ? " selected" : "") +
@@ -1848,7 +1863,7 @@
       row._path = ent.path;
       row._dir = ent.dir;
       row.style.paddingLeft = (10 + ent.depth * 14) + "px";
-      const icon = ent.dir ? (el._collapsed.has(ent.path) ? "▸ " : "▾ ") : "  ";
+      const icon = ent.dir ? (el._expanded.has(ent.path) ? "▾ " : "▸ ") : "  ";
       row.textContent = icon + ent.name;
       row.addEventListener("click", (e) => {
         const additive = e.ctrlKey || e.metaKey;
@@ -1857,8 +1872,8 @@
         el.focus({ preventScroll: true });
         if (ent.dir) {
           if (!additive && !range) {
-            if (el._collapsed.has(ent.path)) el._collapsed.delete(ent.path);
-            else el._collapsed.add(ent.path);
+            if (el._expanded.has(ent.path)) el._expanded.delete(ent.path);
+            else el._expanded.add(ent.path);
             rerenderFileTree(el, w, wid);
           }
         } else if (!additive && !range) {
@@ -2065,6 +2080,38 @@
     ta.remove();
   }
 
+  // Text selected in the focused input/textarea or anywhere on the page.
+  function selectedText() {
+    const active = document.activeElement;
+    if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
+      try {
+        if (active.selectionStart != null && active.selectionEnd > active.selectionStart) {
+          return active.value.slice(active.selectionStart, active.selectionEnd);
+        }
+      } catch (e) { }
+    }
+    const sel = window.getSelection();
+    return sel ? sel.toString() : "";
+  }
+
+  function hasSelectionWithin(el) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+    const node = sel.getRangeAt(0).commonAncestorContainer;
+    const container = node.nodeType === 1 ? node : node.parentNode;
+    return !!(container && el.contains(container));
+  }
+
+  // Edit-menu Copy: copy the current selection when there is one.
+  function copySelectionOrSend() {
+    const text = selectedText();
+    if (text) {
+      copyText(text);
+      return;
+    }
+    sendKeyToActive("c", true, false);
+  }
+
   function treeClipboard(el, ents, cut, w, wid) {
     const list = (Array.isArray(ents) ? ents : [ents]).filter(Boolean);
     if (!list.length) return;
@@ -2217,13 +2264,12 @@
       return true;
     }
     if (mod && e.key === "ArrowRight") {
-      el._collapsed.clear();
+      (el._entries || []).forEach((x) => { if (x.dir) el._expanded.add(x.path); });
       rerenderFileTree(el, w, wid);
       return true;
     }
     if (mod && e.key === "ArrowLeft") {
-      el._collapsed.clear();
-      (el._entries || []).forEach((x) => { if (x.dir) el._collapsed.add(x.path); });
+      el._expanded.clear();
       rerenderFileTree(el, w, wid);
       return true;
     }
@@ -2282,12 +2328,11 @@
         act: () => treeRemove(el, targets, w, wid) },
       { sep: true },
       { label: "Expand All", hint: "Ctrl+Right", act: () => {
-        el._collapsed.clear();
+        (el._entries || []).forEach((x) => { if (x.dir) el._expanded.add(x.path); });
         rerenderFileTree(el, w, wid);
       } },
       { label: "Collapse All", hint: "Ctrl+Left", act: () => {
-        el._collapsed.clear();
-        (el._entries || []).forEach((x) => { if (x.dir) el._collapsed.add(x.path); });
+        el._expanded.clear();
         rerenderFileTree(el, w, wid);
       } }
     );
@@ -2709,6 +2754,11 @@
 
     // --- keyboard into surface ---
     w.surface.addEventListener("keydown", (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      // Let the browser handle Ctrl/Cmd+C or +X when text is selected;
+      // otherwise the terminal would swallow the native clipboard action.
+      if (mod && (key === "c" || key === "x") && hasSelectionWithin(w.surface)) return;
       const passthrough = ["Enter", "Backspace", "Tab", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
       if (passthrough.includes(e.key) || e.key.length === 1) {
         e.preventDefault();
@@ -3108,7 +3158,7 @@
       { label: "Redo", icon: "↷", key: "Ctrl+Y", need: "win", act: () => sendKeyToActive("y", true, false) },
       { sep: true },
       { label: "Cut", icon: "✂", key: "Ctrl+X", need: "win", act: () => sendKeyToActive("x", true, false) },
-      { label: "Copy", icon: "⧉", key: "Ctrl+C", need: "win", act: () => sendKeyToActive("c", true, false) },
+      { label: "Copy", icon: "⧉", key: "Ctrl+C", need: "win", act: () => copySelectionOrSend() },
       { label: "Paste", icon: "📋", key: "Ctrl+V", need: "win", act: () => sendKeyToActive("v", true, false) },
       { label: "Select all", icon: "▦", key: "Ctrl+A", need: "win", act: () => sendKeyToActive("a", true, false) },
       { sep: true },

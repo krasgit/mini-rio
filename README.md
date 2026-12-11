@@ -487,7 +487,7 @@ rio е и native IDE за самия Java-subset, който компилато�
 - **Жив gdb debugger** (`DebuggerApp` + `GdbMi`) — не е симулация: breakpoint-ите от
   gutter-а на Zed карат истински `gdb --interpreter=mi2` върху native binary (с DWARF),
   през живи stdin/stdout pipes. Reader нишка парсва MI записите и стриймва към браузъра
-  текущата позиция, локалните променливи и call stack-а; бутоните са Run/Continue/Step/
+  текущата позиция, локалните променливи и call stack-а; бутоните са Run/Continue/Step Into/
   Next/Step Out/Stop. Zed toolbar-ът има 🐞 Debug бутон за текущия файл.
 
 Това стъпи върху **жив процес в runtime-а** (`mini.platform.Proc.spawn`/`waitpid`/`kill`

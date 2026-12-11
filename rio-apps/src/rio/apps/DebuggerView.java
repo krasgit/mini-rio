@@ -97,7 +97,7 @@ public class DebuggerView implements View {
             new Thread(new Runnable() { @Override public void run() { buildAndRun(); } }).start();
         });
         Button cont = new Button(0, 0, "Continue", this::doContinue);
-        Button step = new Button(0, 0, "Step", this::doStep);
+        Button step = new Button(0, 0, "Step Into", this::doStep);
         Button next = new Button(0, 0, "Next", this::doNext);
         Button stepOut = new Button(0, 0, "Step Out", this::doStepOut);
         Button stop = new Button(0, 0, "Stop", this::doStop);
@@ -124,6 +124,8 @@ public class DebuggerView implements View {
         root.add(statusLabel, 0);
         root.add(row1, 0);
         root.add(row2, 0);
+        root.add(new Label(0, 0, "Next: next line  |  Step Into: enter call"), 0);
+        root.add(new Label(0, 0, "Step Out: finish method  |  Continue: next breakpoint"), 0);
         root.add(new Label(0, 0, "locals:"), 0);
         root.add(localsBlock, 3);
         root.add(new Label(0, 0, "call stack:"), 0);
@@ -234,10 +236,10 @@ public class DebuggerView implements View {
         pushUpdate();
     }
 
-    private void doContinue() { if (running()) { gdb.cont(); } }
-    private void doStep()     { if (running()) { gdb.stepInto(); } }
-    private void doNext()     { if (running()) { gdb.stepOver(); } }
-    private void doStepOut()  { if (running()) { gdb.stepOut(); } }
+    private void doContinue() { if (requireStopped("continue")) gdb.cont(); }
+    private void doStep()     { if (requireStopped("step into")) gdb.stepInto(); }
+    private void doNext()     { if (requireStopped("next")) gdb.stepOver(); }
+    private void doStepOut()  { if (requireStopped("step out")) gdb.stepOut(); }
     private void doStop() {
         if (gdb != null) { gdb.quit(); gdb = null; }
         status = "idle"; stopLoc = "";
@@ -246,9 +248,17 @@ public class DebuggerView implements View {
         pushUpdate();
     }
 
-    private boolean running() {
-        return gdb != null && gdb.alive()
-                && (status.equals("starting") || status.equals("running") || status.startsWith("stopped"));
+    /** Step/continue commands are only valid while the debuggee is stopped and gdb is alive. */
+    private boolean isStopped() {
+        return gdb != null && gdb.alive() && status.startsWith("stopped");
+    }
+
+    private boolean requireStopped(String action) {
+        if (isStopped()) return true;
+        String state = gdb == null || !gdb.alive() ? "not running" : status;
+        appendConsole("[gdb] " + action + " ignored: debuggee is not stopped (status: " + state + ")\n");
+        pushUpdate();
+        return false;
     }
 
     private void pushLine(String file, int line) {
@@ -330,7 +340,7 @@ public class DebuggerView implements View {
     }
 
     private String localsText() {
-        if (!running() || !status.startsWith("stopped")) return "(not stopped)";
+        if (!isStopped()) return "(not stopped)";
         List<GdbMi.Var> vars = gdb.cachedVars();
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < vars.size(); i++) sb.append(vars.get(i).name).append(" = ").append(vars.get(i).value).append('\n');
@@ -339,7 +349,7 @@ public class DebuggerView implements View {
 
     private List<ActionList.Item> stackItems() {
         List<ActionList.Item> items = new ArrayList<>();
-        if (running() && status.startsWith("stopped")) {
+        if (isStopped()) {
             List<GdbMi.Frame> fr = gdb.cachedStack();
             for (int i = 0; i < fr.size(); i++) {
                 GdbMi.Frame f = fr.get(i);

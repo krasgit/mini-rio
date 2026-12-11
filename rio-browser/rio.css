@@ -186,10 +186,12 @@ html,body{
 .rw-terminal{
   position:absolute; inset:0; display:flex; flex-direction:column;
   background:#121419; color:var(--ink); font-family:var(--mono); font-size:12.5px;
+  -webkit-user-select:text; user-select:text;
 }
 .rw-terminal-out{
   flex:1; min-height:0; margin:0; padding:8px 12px; overflow:auto;
-  white-space:pre-wrap; overflow-wrap:anywhere;
+  white-space:pre-wrap; overflow-wrap:anywhere; cursor:text;
+  -webkit-user-select:text; user-select:text;
 }
 .rw-terminal-line{
   display:flex; align-items:center; gap:8px; padding:6px 12px;
@@ -558,7 +560,8 @@ html,body{
 .rw-textblock{
   margin:0; font-family:var(--mono); font-size:12px; line-height:17px; color:var(--ink-soft);
   background:var(--win-bg-dim); border:1px solid var(--border); border-radius:6px; padding:8px 10px;
-  box-sizing:border-box;
+  box-sizing:border-box; cursor:text;
+  -webkit-user-select:text; user-select:text;
 }
 .diff-add{ color:#8fd19e; }
 .diff-del{ color:#e06c75; }
