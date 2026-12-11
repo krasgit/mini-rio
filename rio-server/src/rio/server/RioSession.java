@@ -381,22 +381,33 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         return Files.exists(Paths.get(candidate)) ? candidate : null;
     }
 
+    /**
+     * Corelib lives at corelib/src in a compiler source tree, but at corelib/ in
+     * a staged dist (the dist copies the contents of corelib/src up one level).
+     * Prefer the nested layout when it exists.
+     */
+    private static String existingCorelib(String root) {
+        if (root == null || root.isEmpty()) return null;
+        String nested = existingPath(root + "/corelib/src");
+        return nested != null ? nested : existingPath(root + "/corelib");
+    }
+
     private DebuggerApp.Toolchain envToolchain(String java, String gdb) {
-        String home = envValue("RIO_KAVA_HOME", "KAVA_HOME");
+        String home = envValue("MINI_HOME", "RIO_KAVA_HOME", "KAVA_HOME");
         String src = envValue("RIO_KAVA_SRC", "KAVA_SRC");
         if (home == null && src == null && envValue("RIO_KAVA_JAR") == null) return null;
 
         String jar = existingPath(envValue("RIO_KAVA_JAR"));
-        if (jar == null && home != null) jar = existingPath(home + "/target/compiler/mini-compiler.jar");
         if (jar == null && home != null) jar = existingPath(home + "/bin/mini-compiler-all.jar");
+        if (jar == null && home != null) jar = existingPath(home + "/target/compiler/mini-compiler.jar");
+        if (jar == null && home != null) jar = existingPath(home + "/bin/mini-compiler.jar");
         if (jar == null && src != null) jar = existingPath(src + "/target/compiler/mini-compiler.jar");
         if (jar == null && src != null) jar = existingPath(src + "/dist/bin/mini-compiler-all.jar");
         if (jar == null) return null;
 
-        String corelib = existingPath(envValue("RIO_KAVA_CORELIB"));
-        if (corelib == null && home != null) corelib = existingPath(home + "/corelib");
-        if (corelib == null && src != null) corelib = existingPath(src + "/corelib");
-        if (corelib == null && src != null) corelib = existingPath(src + "/corelib/src");
+        String corelib = existingPath(envValue("RIO_KAVA_CORELIB", "MINI_CORELIB"));
+        if (corelib == null && home != null) corelib = existingCorelib(home);
+        if (corelib == null && src != null) corelib = existingCorelib(src);
 
         String deps = envValue("RIO_KAVA_DEPS");
         if (deps == null) {
@@ -409,8 +420,19 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
             if (depsDir != null) deps = collectDeps(depsDir);
         }
 
-        String kavaRoot = home != null ? home : (src != null ? src : workspaceRoot.toString());
-        return new DebuggerApp.Toolchain(java, gdb, jar, corelib, deps, kavaRoot);
+        String kavaRoot = envValue("RIO_KAVA_ROOT");
+        if (kavaRoot == null || kavaRoot.isEmpty()) kavaRoot = home;
+        if ((kavaRoot == null || kavaRoot.isEmpty()) && src != null) kavaRoot = src;
+        if ((kavaRoot == null || kavaRoot.isEmpty()) && jar != null) {
+            Path jarPath = Paths.get(jar).toAbsolutePath().normalize();
+            Path parent = jarPath.getParent();
+            if (parent != null && parent.getFileName() != null && "bin".equals(parent.getFileName().toString())) {
+                parent = parent.getParent();
+            }
+            if (parent != null) kavaRoot = parent.toString();
+        }
+        if (kavaRoot == null || kavaRoot.isEmpty()) kavaRoot = workspaceRoot.toString();
+        return new DebuggerApp.Toolchain(java, gdb, jar, deps, kavaRoot, corelib);
     }
 
     /** Discover the build/debug toolchain once (env first, then upward search). */
@@ -424,8 +446,16 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
             return toolchain;
         }
         Path repo = findRepoRoot();
-        String jar = repo == null ? null : repo.resolve("target/compiler/mini-compiler.jar").toString();
-        String corelib = repo == null ? null : repo.resolve("corelib").toString();
+        String jar = null;
+        String corelib = null;
+        if (repo != null) {
+            jar = firstExisting(
+                    repo.resolve("bin/mini-compiler-all.jar").toString(),
+                    repo.resolve("dist/bin/mini-compiler-all.jar").toString(),
+                    repo.resolve("target/mini-compiler-2.0.0.jar").toString(),
+                    repo.resolve("target/compiler/mini-compiler.jar").toString());
+            corelib = existingCorelib(repo.toString());
+        }
         String deps = repo == null ? "" : collectDeps(repo.resolve("third-party/repository"));
         String kavaRoot = repo == null ? workspaceRoot.toString() : repo.toString();
         toolchain = new DebuggerApp.Toolchain(java, gdb, jar, deps, kavaRoot, corelib);
@@ -612,14 +642,17 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         return null;
     }
 
-    /** Search upward from the workspace for a repo containing target/compiler/mini-compiler.jar. */
+    /** Search upward from the workspace for a mini-compiler repo or dist. */
     private Path findRepoRoot() {
         Path dir = workspaceRoot.toAbsolutePath();
         for (int i = 0; i < 8 && dir != null; i++) {
-            if (java.nio.file.Files.exists(dir.resolve("target/compiler/mini-compiler.jar"))
-                    && java.nio.file.Files.isDirectory(dir.resolve("corelib"))) {
-                return dir;
-            }
+            boolean hasJar = java.nio.file.Files.exists(dir.resolve("target/compiler/mini-compiler.jar"))
+                    || java.nio.file.Files.exists(dir.resolve("target/mini-compiler-2.0.0.jar"))
+                    || java.nio.file.Files.exists(dir.resolve("dist/bin/mini-compiler-all.jar"))
+                    || java.nio.file.Files.exists(dir.resolve("bin/mini-compiler-all.jar"));
+            boolean hasCorelib = java.nio.file.Files.isDirectory(dir.resolve("corelib"))
+                    || java.nio.file.Files.isDirectory(dir.resolve("corelib/src"));
+            if (hasJar && hasCorelib) return dir;
             dir = dir.getParent();
         }
         return null;

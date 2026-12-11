@@ -153,6 +153,14 @@ public class DebuggerView implements View {
         appendConsole("[build] compiling " + mainClass + " ...\n");
         status = "building";
         pushUpdate();
+        String problem = toolchainProblemForBuild();
+        if (problem != null) {
+            status = "build failed";
+            appendConsole("[build] FAILED:\n" + problem + "\n");
+            toast("build failed", "error");
+            pushUpdate();
+            return;
+        }
         String binary;
         try {
             binary = compile();
@@ -169,6 +177,14 @@ public class DebuggerView implements View {
 
     private void startGdb(String binary) {
         if (gdb != null) gdb.quit();
+        String problem = toolchainProblemForDebug();
+        if (problem != null) {
+            status = "gdb launch failed";
+            appendConsole("[gdb] " + problem + "\n");
+            toast("gdb missing", "error");
+            pushUpdate();
+            return;
+        }
         try {
             List<String> cmd = new ArrayList<>();
             cmd.add(tc.gdb);
@@ -336,6 +352,33 @@ public class DebuggerView implements View {
 
     private void toast(String text, String kind) {
         if (host != null) host.toast(text, kind);
+    }
+
+    private String toolchainProblemForBuild() {
+        StringBuilder sb = new StringBuilder();
+        if (tc == null) return "toolchain is not configured";
+        if (tc.java == null || tc.java.isEmpty() || !Files.exists(Path.of(tc.java))) {
+            sb.append("- java not found (set JAVA_HOME or install JDK)\n");
+        }
+        if (tc.compilerJar == null || tc.compilerJar.isEmpty() || !Files.exists(Path.of(tc.compilerJar))) {
+            sb.append("- mini-compiler jar not found (set MINI_HOME to the dist and source $MINI_HOME/env)\n");
+        }
+        if (tc.corelib == null || tc.corelib.isEmpty() || !Files.isDirectory(Path.of(tc.corelib))) {
+            sb.append("- corelib not found (set MINI_HOME to the dist and source $MINI_HOME/env)\n");
+        }
+        if (tc.kavaRoot == null || tc.kavaRoot.isEmpty()) {
+            sb.append("- kava root is empty (set MINI_HOME to the dist)\n");
+        }
+        if (sb.length() == 0) return null;
+        return "missing toolchain configuration:\n" + sb;
+    }
+
+    private String toolchainProblemForDebug() {
+        if (tc == null) return "toolchain is not configured";
+        if (tc.gdb == null || tc.gdb.isEmpty() || !Files.exists(Path.of(tc.gdb))) {
+            return "gdb not found (install gdb or set toolchain path)";
+        }
+        return null;
     }
 
     // --------------------------------------------------------------- helpers
