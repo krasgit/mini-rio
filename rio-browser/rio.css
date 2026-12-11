@@ -535,6 +535,16 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
   background:transparent; color:transparent; caret-color:#ffffff; resize:none; outline:none;
   overflow:hidden; -webkit-user-select:text; user-select:text;
 }
+/* Fold placeholder layer: sits above the text but only the chips catch clicks. */
+.zed-fold-layer{ position:absolute; inset:0; pointer-events:none; z-index:3; }
+.zed-fold-chip{
+  position:absolute; transform:translateY(2px);
+  padding:0 7px; border:1px solid var(--border); border-radius:9px;
+  background:rgba(40,40,40,.92); color:var(--ink-soft);
+  font-size:10.5px; line-height:16px; white-space:nowrap;
+  pointer-events:auto; cursor:pointer; user-select:none;
+}
+.zed-fold-chip:hover{ color:#fff; border-color:var(--accent); background:var(--accent-soft); }
 .tok-kw{ color:#c586c0; }
 .tok-str{ color:#ce9178; }
 .tok-num{ color:#b5cea8; }

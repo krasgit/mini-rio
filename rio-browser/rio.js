@@ -501,6 +501,42 @@
     return html;
   }
 
+  /* ---------------- code folding state (per file, per browser) ---------------- */
+  // Persisted as a single JSON map so we don't spam localStorage with one key
+  // per file. Fold starts are 1-based source line numbers and are revalidated
+  // against the freshly computed fold ranges every time a file is loaded.
+  const FOLD_STORE_KEY = "rio.folds.v1";
+  let foldStoreCache = null;
+
+  function foldStore() {
+    if (foldStoreCache) return foldStoreCache;
+    try {
+      foldStoreCache = JSON.parse(localStorage.getItem(FOLD_STORE_KEY) || "{}") || {};
+    } catch (e) {
+      foldStoreCache = {};
+    }
+    return foldStoreCache;
+  }
+
+  function loadStoredFolds(path) {
+    if (!path) return [];
+    const list = foldStore()[path];
+    return Array.isArray(list) ? list.filter((n) => Number.isInteger(n) && n > 0) : [];
+  }
+
+  function storeFolds(path, starts) {
+    if (!path) return;
+    const store = foldStore();
+    const list = Array.from(starts || []).sort((a, b) => a - b);
+    if (list.length) store[path] = list;
+    else delete store[path];
+    try {
+      localStorage.setItem(FOLD_STORE_KEY, JSON.stringify(store));
+    } catch (e) {
+      // storage full/disabled: folding still works in memory
+    }
+  }
+
   // Any code editor in this window with unsaved buffers, deduped by path.
   function dirtyEditors(w) {
     const items = [];
@@ -1022,40 +1058,158 @@
       el._foldStarts = new Set();
       el._foldable = new Map();
       el._viewItems = [{ line: 1 }];
+      el._lastViewText = "";
+      el._lastDebugLine = -1;
+      el._chordUntil = 0;
       el._blameOn = false;
       el._blameLines = {};
 
       function sourceLines() { return el._fullText.split("\n"); }
       el._sourceLines = sourceLines;
-      function indentWidth(line) {
+
+      function indentWidth(line, tabSize) {
         let n = 0;
         for (let i = 0; i < line.length; i++) {
           if (line[i] === " ") n++;
-          else if (line[i] === "\t") n += 2;
+          else if (line[i] === "\t") n += tabSize;
           else break;
         }
         return n;
       }
-      function computeFoldable(text) {
+
+      // Folding is language-aware: brace matching for C-like files and
+      // indentation for Python/YAML/shell/text. `#region`/`// region`,
+      // `#if/#endif` and multi-line block comments fold in every mode.
+      function foldLang() {
+        const p = (el._path || "").toLowerCase();
+        if (/\.(c|h|cc|cpp|cxx|hpp|hh|m|mm)$/.test(p)) return "c";
+        if (/\.(java|kt|kts|scala|cs|rs|go|swift|php|dart)$/.test(p)) return "c";
+        if (/\.(js|jsx|ts|tsx|mjs|cjs|json|jsonc)$/.test(p)) return "js";
+        if (/\.(css|scss|less)$/.test(p)) return "c";
+        if (/\.(py|pyw)$/.test(p)) return "python";
+        if (/\.(ya?ml|toml|ini|sh|bash|zsh|rc|md|markdown|txt)$/.test(p)) return "indent";
+        if (el._lang === "java" || el._lang === "js" || el._lang === "c") return "c";
+        return "indent";
+      }
+
+      // Map shape: startLine -> { end, kind }. When two constructs start on the
+      // same line (e.g. a block whose line also opens a `#region`), the larger
+      // range wins so folding never hides less than the user expects.
+      function putFold(out, start, end, kind) {
+        if (!(end > start)) return;
+        const cur = out.get(start);
+        if (cur && cur.end >= end) return;
+        out.set(start, { end, kind });
+      }
+
+      function atLineStart(text, i) {
+        let j = i - 1;
+        while (j >= 0 && (text[j] === " " || text[j] === "\t")) j--;
+        return j < 0 || text[j] === "\n";
+      }
+
+      function scanRegionsAndPreproc(lines, out) {
+        const regions = [];
+        const ifdefs = [];
+        for (let i = 0; i < lines.length; i++) {
+          const t = lines[i].trim();
+          const lineNo = i + 1;
+          if (/^#\s*region\b/i.test(t) || /^\/\/\s*region\b/i.test(t)) {
+            regions.push(lineNo);
+          } else if (/^#\s*endregion\b/i.test(t) || /^\/\/\s*endregion\b/i.test(t)) {
+            const start = regions.pop();
+            if (start) putFold(out, start, lineNo, "region");
+          } else if (/^#\s*(if|ifdef|ifndef)\b/.test(t)) {
+            ifdefs.push(lineNo);
+          } else if (/^#\s*endif\b/.test(t)) {
+            const start = ifdefs.pop();
+            if (start) putFold(out, start, lineNo, "preproc");
+          }
+        }
+      }
+
+      function computeFoldableBraces(text, lang) {
+        const out = new Map();
+        const lines = text.split("\n");
+        const stack = [];
+        let line = 1;
+        let i = 0;
+        const n = text.length;
+        while (i < n) {
+          const c = text[i], d = text[i + 1];
+          if (c === "\n") { line++; i++; continue; }
+          if (c === "/" && d === "/") {
+            while (i < n && text[i] !== "\n") i++;
+            continue;
+          }
+          if (c === "/" && d === "*") {
+            const startLine = line;
+            i += 2;
+            while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
+              if (text[i] === "\n") line++;
+              i++;
+            }
+            i += 2;
+            putFold(out, startLine, line, "comment");
+            continue;
+          }
+          if (c === "#" && lang === "c" && atLineStart(text, i)) {
+            while (i < n && text[i] !== "\n") i++;
+            continue;
+          }
+          if (c === '"' || c === "'" || c === "`") {
+            const quote = c;
+            i++;
+            while (i < n) {
+              if (text[i] === "\\") { i += 2; continue; }
+              if (text[i] === quote) { i++; break; }
+              if (text[i] === "\n") {
+                line++;
+                if (quote !== "`") { i++; break; }
+              }
+              i++;
+            }
+            continue;
+          }
+          if (c === "{") { stack.push(line); i++; continue; }
+          if (c === "}") {
+            const start = stack.pop();
+            if (start) putFold(out, start, line, "block");
+            i++; continue;
+          }
+          i++;
+        }
+        scanRegionsAndPreproc(lines, out);
+        return out;
+      }
+
+      function computeFoldableIndent(text, tabSize) {
         const lines = text.split("\n");
         const out = new Map();
         const blank = (ln) => ln.trim().length === 0;
         for (let i = 0; i < lines.length; i++) {
           if (blank(lines[i])) continue;
-          const base = indentWidth(lines[i]);
+          const base = indentWidth(lines[i], tabSize);
           let j = i + 1;
           while (j < lines.length && blank(lines[j])) j++;
-          if (j >= lines.length || indentWidth(lines[j]) <= base) continue;
+          if (j >= lines.length || indentWidth(lines[j], tabSize) <= base) continue;
           let end = i;
           for (let k = j; k < lines.length; k++) {
             if (!blank(lines[k])) {
-              if (indentWidth(lines[k]) <= base) break;
+              if (indentWidth(lines[k], tabSize) <= base) break;
               end = k;
             }
           }
-          if (end >= j) out.set(i + 1, end + 1);
+          if (end >= j) putFold(out, i + 1, end + 1, "indent");
         }
+        scanRegionsAndPreproc(lines, out);
         return out;
+      }
+
+      function computeFoldable(text) {
+        const lang = foldLang();
+        if (lang === "c" || lang === "js") return computeFoldableBraces(text, lang);
+        return computeFoldableIndent(text, lang === "python" ? 4 : 2);
       }
       el._computeFoldable = computeFoldable;
 
@@ -1083,47 +1237,169 @@
       }
       el._syncBlame = syncBlame;
 
+      // Build the visible (folded) view from the source text: every folded
+      // start line is shown once, everything through its end is hidden.
+      function buildViewItemsFrom(text, foldable, starts) {
+        const lines = text.split("\n");
+        const items = [];
+        for (let i = 0; i < lines.length;) {
+          const lineNo = i + 1;
+          const info = foldable.get(lineNo);
+          if (starts.has(lineNo) && info && info.end > lineNo) {
+            items.push({ line: lineNo, foldStart: lineNo, foldEnd: info.end });
+            i = info.end;
+          } else {
+            items.push({ line: lineNo });
+            i++;
+          }
+        }
+        return items;
+      }
+
+      function viewTextFrom(text, items) {
+        const lines = text.split("\n");
+        return items.map((it) => lines[it.line - 1]).join("\n");
+      }
+
+      // 1-based source line -> 1-based view line. Hidden lines resolve to the
+      // fold-start line so the status bar/debug scroll always land somewhere.
+      function sourceLineToViewLine(srcLine) {
+        for (let i = 0; i < el._viewItems.length; i++) {
+          const it = el._viewItems[i];
+          if (it.foldStart) {
+            if (srcLine >= it.foldStart && srcLine <= it.foldEnd) {
+              return { viewLine: i + 1, folded: true, foldStart: it.foldStart };
+            }
+          } else if (it.line === srcLine) {
+            return { viewLine: i + 1, folded: false };
+          }
+        }
+        return { viewLine: Math.max(1, Math.min(srcLine, el._viewItems.length)), folded: false };
+      }
+      el._sourceLineToViewLine = sourceLineToViewLine;
+
+      function viewOffsetToSourcePos(offset) {
+        const before = ta.value.slice(0, offset);
+        const viewLineIdx = before.split("\n").length - 1;
+        const col = before.length - (before.lastIndexOf("\n") + 1);
+        const item = el._viewItems[viewLineIdx];
+        return { line: item ? item.line : viewLineIdx + 1, col };
+      }
+
+      function viewOffsetToSourceOffset(offset) {
+        const pos = viewOffsetToSourcePos(offset);
+        return offsetAt(el._fullText, { line: pos.line - 1, character: pos.col });
+      }
+
+      function caretSourceLine() {
+        return viewOffsetToSourcePos(ta.selectionStart).line;
+      }
+
+      /* ---------------- fold chips (visible placeholder per collapsed block) ---------------- */
+      let measureCtx = null;
+      let measureFont = "";
+      function charWidth() {
+        const cs = getComputedStyle(ta);
+        const font = cs.font && cs.font !== "" ? cs.font
+          : cs.fontStyle + " " + cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+        if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+        if (font !== measureFont) {
+          measureCtx.font = font;
+          measureFont = font;
+        }
+        return measureCtx.measureText("M").width || 7.8;
+      }
+
+      function textWidth(lineText, charW) {
+        let cols = 0;
+        for (const ch of lineText) cols += ch === "\t" ? 2 : 1;
+        return cols * charW;
+      }
+
+      function ensureFoldLayer() {
+        if (el._foldLayer && el._foldLayer.parentNode === body) return el._foldLayer;
+        const layer = document.createElement("div");
+        layer.className = "zed-fold-layer";
+        body.appendChild(layer);
+        el._foldLayer = layer;
+        return layer;
+      }
+
+      function renderFoldChips() {
+        const layer = ensureFoldLayer();
+        layer.innerHTML = "";
+        if (!el._foldStarts.size) return;
+        const lines = sourceLines();
+        const charW = charWidth();
+        el._viewItems.forEach((item, idx) => {
+          if (!item.foldStart) return;
+          const count = item.foldEnd - item.foldStart;
+          const chip = document.createElement("div");
+          chip.className = "zed-fold-chip";
+          chip.textContent = "⋯ " + count + " line" + (count === 1 ? "" : "s");
+          chip.title = "Unfold " + count + " line" + (count === 1 ? "" : "s");
+          chip.style.top = (PAD_TOP + idx * LINE_HEIGHT) + "px";
+          chip.style.left = (12 + textWidth(lines[item.line - 1] || "", charW) + 10) + "px";
+          chip.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+          chip.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleFold(item.foldStart);
+          });
+          layer.appendChild(chip);
+        });
+      }
+      el._renderFoldChips = renderFoldChips;
+
+      /* ---------------- per-file persistence ---------------- */
+      function saveFoldsNow() {
+        if (el._foldSaveTimer) { clearTimeout(el._foldSaveTimer); el._foldSaveTimer = 0; }
+        storeFolds(el._path, el._foldStarts);
+      }
+      function scheduleSaveFolds() {
+        if (el._foldSaveTimer) clearTimeout(el._foldSaveTimer);
+        el._foldSaveTimer = setTimeout(() => {
+          el._foldSaveTimer = 0;
+          storeFolds(el._path, el._foldStarts);
+        }, 350);
+      }
+      function restoreFolds() {
+        const valid = new Set();
+        loadStoredFolds(el._path).forEach((start) => {
+          const info = el._foldable.get(start);
+          if (info && info.end > start) valid.add(start);
+        });
+        el._foldStarts = valid;
+      }
+      el._saveFoldsNow = saveFoldsNow;
+      el._restoreFolds = restoreFolds;
+
       function rebuildView(preserveCaret) {
         const lines = sourceLines();
         let caretLine = 1, caretCol = 0;
         if (preserveCaret) {
-          const before = ta.value.substring(0, ta.selectionStart);
-          const parts = before.split("\n");
-          const viewLine = parts.length;
-          caretCol = parts[parts.length - 1].length;
-          const item = el._viewItems[viewLine - 1];
-          caretLine = item ? item.line : Math.min(viewLine, lines.length);
+          const pos = viewOffsetToSourcePos(ta.selectionStart);
+          caretLine = pos.line;
+          caretCol = pos.col;
         }
-        const items = [];
-        const viewLines = [];
-        for (let i = 0; i < lines.length;) {
-          const lineNo = i + 1;
-          const end = el._foldable.get(lineNo);
-          if (el._foldStarts.has(lineNo) && end && end > lineNo) {
-            items.push({ line: lineNo, foldStart: lineNo, foldEnd: end });
-            viewLines.push(lines[i]);
-            i = end;
-          } else {
-            items.push({ line: lineNo });
-            viewLines.push(lines[i]);
-            i++;
-          }
-        }
+        const items = buildViewItemsFrom(el._fullText, el._foldable, el._foldStarts);
         el._viewItems = items;
+        const viewLines = items.map((it) => lines[it.line - 1]);
         ta.value = viewLines.join("\n");
-        ta.readOnly = el._foldStarts.size > 0;
+        el._lastViewText = ta.value;
         hl.innerHTML = highlightCode(ta.value, el._lang);
         if (preserveCaret) {
           let off = 0;
           for (let idx = 0; idx < items.length; idx++) {
             if (items[idx].line === caretLine) {
-              const lineText = lines[caretLine - 1] || "";
+              const lineText = viewLines[idx] || "";
               ta.selectionStart = ta.selectionEnd = off + Math.min(caretCol, lineText.length);
               break;
             }
             off += (viewLines[idx] || "").length + 1;
           }
         }
+        renderFoldChips();
         syncEditorSize();
         syncGutter();
         syncBlame();
@@ -1143,53 +1419,254 @@
         el._foldStarts.clear();
         rebuildView(preserveCaret);
         syncFoldButton();
+        saveFoldsNow();
       }
       el._unfoldAll = unfoldAll;
+
+      function unfoldOne(start) {
+        if (!el._foldStarts.delete(start)) return false;
+        rebuildView(true);
+        syncFoldButton();
+        saveFoldsNow();
+        return true;
+      }
 
       function toggleFold(line) {
         if (el._foldStarts.has(line)) el._foldStarts.delete(line);
         else if (el._foldable.has(line)) el._foldStarts.add(line);
         rebuildView(true);
         syncFoldButton();
+        saveFoldsNow();
       }
       el._toggleFold = toggleFold;
 
-      function toggleFoldAll() {
-        if (el._foldStarts.size) { unfoldAll(true); return; }
+      function foldAll() {
+        el._foldStarts.clear();
         const starts = Array.from(el._foldable.keys()).sort((a, b) => a - b);
         let lastEnd = 0;
         starts.forEach((start) => {
           if (start > lastEnd) {
             el._foldStarts.add(start);
-            lastEnd = el._foldable.get(start);
+            lastEnd = el._foldable.get(start).end;
           }
         });
         if (el._foldStarts.size) rebuildView(true);
         syncFoldButton();
+        saveFoldsNow();
+      }
+      el._foldAll = foldAll;
+
+      function toggleFoldAll() {
+        if (el._foldStarts.size) unfoldAll(true);
+        else foldAll();
       }
       el._toggleFoldAll = toggleFoldAll;
 
+      function foldAtCursor() {
+        const line = caretSourceLine();
+        let best = 0;
+        el._foldable.forEach((info, start) => {
+          if (start <= line && info.end >= line && start > best) best = start;
+        });
+        if (!best || el._foldStarts.has(best)) return;
+        el._foldStarts.add(best);
+        rebuildView(true);
+        syncFoldButton();
+        saveFoldsNow();
+      }
+      el._foldAtCursor = foldAtCursor;
+
+      function unfoldAtCursor() {
+        const line = caretSourceLine();
+        if (el._foldStarts.has(line)) { unfoldOne(line); return; }
+        let target = 0;
+        el._foldStarts.forEach((start) => {
+          const info = el._foldable.get(start);
+          if (info && line >= start && line <= info.end && (!target || start < target)) target = start;
+        });
+        if (target) unfoldOne(target);
+      }
+      el._unfoldAtCursor = unfoldAtCursor;
+
+      // Absorb an edit made while a block is collapsed: diff the view text,
+      // splice the edit into the source text, and re-anchor the surviving
+      // folds. Hidden lines are carried over from the old source, never lost.
+      function mergeViewEdit() {
+        const oldView = el._lastViewText;
+        const newView = ta.value;
+        if (oldView === newView) return true;
+        const oldLen = oldView.length;
+        const newLen = newView.length;
+        let cp = 0;
+        const maxCp = Math.min(oldLen, newLen);
+        while (cp < maxCp && oldView[cp] === newView[cp]) cp++;
+        let cs = 0;
+        const maxCs = Math.min(oldLen - cp, newLen - cp);
+        while (cs < maxCs && oldView[oldLen - 1 - cs] === newView[newLen - 1 - cs]) cs++;
+        const srcStart = viewOffsetToSourceOffset(cp);
+        const srcEnd = viewOffsetToSourceOffset(oldLen - cs);
+        if (srcStart == null || srcEnd == null || srcEnd < srcStart) return false;
+        const inserted = newView.slice(cp, newLen - cs);
+        const removed = oldView.slice(cp, oldLen - cs);
+        const oldFull = el._fullText;
+        const startLine = oldFull.slice(0, srcStart).split("\n").length;
+        const deltaLines = (inserted.match(/\n/g) || []).length - (removed.match(/\n/g) || []).length;
+        const newFull = oldFull.slice(0, srcStart) + inserted + oldFull.slice(srcEnd);
+        const foldable = computeFoldable(newFull);
+        const nextStarts = new Set();
+        el._foldStarts.forEach((start) => {
+          const cand = start > startLine ? start + deltaLines : start;
+          const info = foldable.get(cand);
+          if (cand > 0 && info && info.end > cand) nextStarts.add(cand);
+        });
+        el._fullText = newFull;
+        el._foldable = foldable;
+        el._foldStarts = nextStarts;
+        el._viewItems = buildViewItemsFrom(newFull, foldable, nextStarts);
+        el._lastViewText = newView;
+        if (viewTextFrom(newFull, el._viewItems) !== newView) {
+          // A fold was invalidated or a freshly typed line became collapsible;
+          // a full re-render is the only way to keep view and source in sync.
+          rebuildView(true);
+        } else {
+          hl.innerHTML = highlightCode(newView, el._lang);
+          renderFoldChips();
+          syncEditorSize();
+          syncGutter();
+          syncBlame();
+          syncStatus();
+          revealCaret();
+          scheduleSaveFolds();
+        }
+        return true;
+      }
+
+      function selectionTouchesFold() {
+        if (!el._foldStarts.size) return false;
+        const s = ta.selectionStart, e = ta.selectionEnd;
+        if (s === e) return false;
+        const view = ta.value;
+        const sLine = view.slice(0, s).split("\n").length - 1;
+        const eLine = view.slice(0, e).split("\n").length - 1;
+        for (let i = sLine; i <= eLine && i < el._viewItems.length; i++) {
+          if (el._viewItems[i] && el._viewItems[i].foldStart) return true;
+        }
+        return false;
+      }
+
+      function unfoldForSelection() {
+        if (!selectionTouchesFold()) return false;
+        const s = ta.selectionStart, e = ta.selectionEnd;
+        const view = ta.value;
+        const sLine = view.slice(0, s).split("\n").length - 1;
+        const eLine = view.slice(0, e).split("\n").length - 1;
+        const srcStart = viewOffsetToSourceOffset(s);
+        const srcEnd = viewOffsetToSourceOffset(e);
+        let changed = false;
+        for (let i = sLine; i <= eLine && i < el._viewItems.length; i++) {
+          const item = el._viewItems[i];
+          if (item && item.foldStart && el._foldStarts.delete(item.foldStart)) changed = true;
+        }
+        if (!changed) return false;
+        // After unfolding, the view equals the full source text, so the source
+        // offsets can be reused directly as textarea selection offsets.
+        rebuildView(false);
+        syncFoldButton();
+        saveFoldsNow();
+        ta.selectionStart = srcStart;
+        ta.selectionEnd = srcEnd;
+        return true;
+      }
+
+      // Enter/Delete/Backspace on the boundary of a collapsed block would
+      // splice hidden lines; unfold just that block and let the edit proceed.
+      function caretFoldBoundary(kind) {
+        if (!el._foldStarts.size) return 0;
+        if (ta.selectionStart !== ta.selectionEnd) return 0;
+        const view = ta.value;
+        const before = view.slice(0, ta.selectionStart);
+        const viewIdx = before.split("\n").length - 1;
+        const col = before.length - (before.lastIndexOf("\n") + 1);
+        const lines = view.split("\n");
+        const item = el._viewItems[viewIdx];
+        const lineText = lines[viewIdx] || "";
+        if ((kind === "enter" || kind === "delete") && item && item.foldStart && col === lineText.length) {
+          return item.foldStart;
+        }
+        if (kind === "delete" && !item.foldStart && col === lineText.length) {
+          const next = el._viewItems[viewIdx + 1];
+          if (next && next.foldStart) return next.foldStart;
+        }
+        if (kind === "backspace" && viewIdx > 0 && col === 0) {
+          const prev = el._viewItems[viewIdx - 1];
+          if (prev && prev.foldStart) return prev.foldStart;
+        }
+        return 0;
+      }
+
+      function revealSourceLine(srcLine, context) {
+        let guard = 0;
+        for (;;) {
+          const hit = sourceLineToViewLine(srcLine);
+          if (!hit.folded || !el._foldStarts.has(hit.foldStart) || guard++ > 8) break;
+          el._foldStarts.delete(hit.foldStart);
+        }
+        if (guard) {
+          rebuildView(false);
+          syncFoldButton();
+          saveFoldsNow();
+        }
+        const viewLine = sourceLineToViewLine(srcLine).viewLine;
+        body.scrollTop = Math.max(0, (viewLine - context) * LINE_HEIGHT);
+      }
+      el._revealSourceLine = revealSourceLine;
+
+
       function syncGutter() {
-        const diagByLine = {};
+        const diagsByLine = {};
         (el._diagnostics || []).forEach((d) => {
           const start = d.range && d.range.start ? d.range.start.line + 1 : 0;
           if (!start) return;
-          const current = diagByLine[start];
-          if (!current || (d.severity || 4) < (current.severity || 4)) diagByLine[start] = d;
+          (diagsByLine[start] = diagsByLine[start] || []).push(d);
         });
+        const worstDiag = (list) => {
+          if (!list || !list.length) return null;
+          let best = list[0];
+          list.forEach((d) => { if ((d.severity || 4) < (best.severity || 4)) best = d; });
+          return best;
+        };
+        const diagFor = (item) => {
+          if (!item.foldStart) return worstDiag(diagsByLine[item.line]);
+          let found = null;
+          for (let ln = item.foldStart; ln <= item.foldEnd; ln++) {
+            const candidate = worstDiag(diagsByLine[ln]);
+            if (candidate && (!found || (candidate.severity || 4) < (found.severity || 4))) found = candidate;
+          }
+          return found;
+        };
         let html = "";
         el._viewItems.forEach((item) => {
           const i = item.line;
           const mark = el._marks[i];
           const cls = mark === "A" ? " gutter-add" : mark === "M" ? " gutter-mod" : mark === "D" ? " gutter-del" : "";
-          const bp = el._breakpoints[i] ? " gutter-bp" : "";
-          const cur = (i === el._debugline) ? " gutter-curline" : "";
-          const diag = diagByLine[i];
+          let hasBp = !!el._breakpoints[i];
+          if (!hasBp && item.foldStart) {
+            for (let ln = item.foldStart; ln <= item.foldEnd; ln++) {
+              if (el._breakpoints[ln]) { hasBp = true; break; }
+            }
+          }
+          const bp = hasBp ? " gutter-bp" : "";
+          const isCur = item.foldStart
+            ? el._debugline >= item.foldStart && el._debugline <= item.foldEnd
+            : i === el._debugline;
+          const cur = isCur ? " gutter-curline" : "";
+          const diag = diagFor(item);
           const dcls = !diag ? "" : diag.severity === 1 ? " gutter-diag-error"
             : diag.severity === 2 ? " gutter-diag-warn" : " gutter-diag-info";
           const title = diag ? ' title="' + escapeHtml(diag.message || "") + '"' : "";
-          const fix = diag ? '<span class="gutter-fix" data-fix="' + i + '" title="Quick fix (Ctrl+.)">+</span>' : "";
-          const foldEnd = el._foldable.get(i);
+          const fixLine = diag && diag.range && diag.range.start ? diag.range.start.line + 1 : i;
+          const fix = diag ? '<span class="gutter-fix" data-fix="' + fixLine + '" title="Quick fix (Ctrl+.)">+</span>' : "";
+          const foldEnd = item.foldStart ? item.foldEnd : (el._foldable.get(i) ? el._foldable.get(i).end : 0);
           const folded = !!item.foldStart;
           const icon = foldEnd ? (folded ? "▾" : "▸") : "";
           const iconCls = foldEnd ? " active" : "";
@@ -1302,7 +1779,7 @@
         const col = val.length - val.lastIndexOf("\n");
         const item = el._viewItems[viewLine - 1];
         const line = item ? item.line : viewLine;
-        const foldNote = el._foldStarts.size ? "  ·  folded" : "";
+        const foldNote = el._foldStarts.size ? "  ·  " + el._foldStarts.size + " folded" : "";
         el._statusLeft.textContent = (el._lang || "text") + (el._path ? "  ·  " + el._path : "") + foldNote;
         const counts = lspDiagCounts(el);
         let right = "Ln " + line + ", Col " + col;
@@ -1317,17 +1794,36 @@
       }
       el._syncScroll = syncScroll;
       function emitChange() {
-        el._fullText = ta.value;
-        el._foldStarts.clear();
-        ta.readOnly = false;
-        el._foldable = computeFoldable(el._fullText);
-        el._viewItems = sourceLines().map((_, idx) => ({ line: idx + 1 }));
-        hl.innerHTML = highlightCode(el._fullText, el._lang);
-        syncEditorSize();
-        syncGutter();
-        syncBlame();
-        syncStatus();
-        revealCaret();
+        // While blocks are collapsed the textarea only holds the visible view,
+        // so the edit has to be spliced back into the full source text. Without
+        // folds this is the plain one-to-one case.
+        if (el._foldStarts.size) {
+          if (!mergeViewEdit()) {
+            el._fullText = ta.value;
+            el._foldStarts.clear();
+            el._foldable = computeFoldable(el._fullText);
+            el._viewItems = el._fullText.split("\n").map((_, idx) => ({ line: idx + 1 }));
+            el._lastViewText = ta.value;
+            hl.innerHTML = highlightCode(ta.value, el._lang);
+            syncEditorSize();
+            syncGutter();
+            syncBlame();
+            syncStatus();
+            revealCaret();
+          }
+        } else {
+          el._fullText = ta.value;
+          el._foldable = computeFoldable(el._fullText);
+          el._viewItems = el._fullText.split("\n").map((_, idx) => ({ line: idx + 1 }));
+          el._lastViewText = ta.value;
+          hl.innerHTML = highlightCode(ta.value, el._lang);
+          renderFoldChips();
+          syncEditorSize();
+          syncGutter();
+          syncBlame();
+          syncStatus();
+          revealCaret();
+        }
         if (el._path) {
           lspTrackDoc(el, el._path, el._fullText);
         }
@@ -1362,9 +1858,8 @@
       el._hideCompletion = hideCompletion;
 
       function completionPosition() {
-        const before = ta.value.substring(0, ta.selectionStart);
-        const lines = before.split("\n");
-        return { line: lines.length - 1, character: lines[lines.length - 1].length };
+        const pos = viewOffsetToSourcePos(ta.selectionStart);
+        return { line: pos.line - 1, character: pos.col };
       }
 
       function completionContext() {
@@ -1610,24 +2105,9 @@
           else hideCompletion();
         }
       });
-      ta.addEventListener("mousedown", (e) => {
-        if (!el._foldStarts.size) return;
-        e.preventDefault();
-        const rect = ta.getBoundingClientRect();
-        const idx = Math.max(0, Math.floor((e.clientY - rect.top - PAD_TOP) / LINE_HEIGHT));
-        const item = el._viewItems[Math.min(idx, el._viewItems.length - 1)];
-        const srcLine = item ? item.line : 1;
-        unfoldAll(false);
-        const lines = sourceLines();
-        let off = 0;
-        for (let i = 0; i < srcLine - 1; i++) off += (lines[i] || "").length + 1;
-        ta.focus();
-        ta.selectionStart = ta.selectionEnd = off;
-        syncEditorSize();
-        syncScroll();
-        revealCaret();
-      });
-      ta.addEventListener("focus", () => { if (el._foldStarts.size) unfoldAll(true); });
+      // Clicking inside the text lets the textarea place the caret natively,
+      // even when blocks above are collapsed. No unfolding on focus/click.
+      ta.addEventListener("focus", () => { syncStatus(); });
       body.addEventListener("scroll", syncScroll, { passive: true });
       ta.addEventListener("scroll", () => {
         // Safety net: if the browser still scrolls the textarea internally,
@@ -1649,10 +2129,45 @@
           formatCurrent();
           return;
         }
-        if (el._foldStarts.size && !e.ctrlKey && !e.metaKey && !e.altKey &&
-            (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete" ||
-             e.key === "Enter" || e.key === "Tab")) {
-          unfoldAll(true);
+        // VS Code-style folding. Bracket keys are matched through e.code so
+        // they work on non-US layouts (e.g. Bulgarian) too.
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+          if (e.code === "BracketLeft") { e.preventDefault(); foldAtCursor(); return; }
+          if (e.code === "BracketRight") { e.preventDefault(); unfoldAtCursor(); return; }
+        }
+        if (el._chordUntil && Date.now() < el._chordUntil) {
+          el._chordUntil = 0;
+          if (!e.altKey && !e.shiftKey) {
+            if (e.code === "Digit0") { e.preventDefault(); foldAll(); return; }
+            if (e.code === "KeyJ") { e.preventDefault(); unfoldAll(true); return; }
+          }
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyK") {
+          el._chordUntil = Date.now() + 1500;
+          e.preventDefault();
+          return;
+        }
+        // Editing right at (or across) a collapsed block: open only the block
+        // that is in the way, then let the native edit run.
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          const editKey = e.key === "Enter" || e.key === "Backspace" || e.key === "Delete";
+          if (editKey && ta.selectionStart !== ta.selectionEnd) {
+            unfoldForSelection();
+          } else if (editKey) {
+            const blocked = caretFoldBoundary(e.key.toLowerCase());
+            if (blocked) unfoldOne(blocked);
+          } else if (e.key.length === 1 && ta.selectionStart !== ta.selectionEnd) {
+            // Replacing a selection that covers a collapsed block: open it so
+            // the hidden lines are not spliced away by the merge.
+            unfoldForSelection();
+          }
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyX") {
+          if (ta.selectionStart !== ta.selectionEnd) unfoldForSelection();
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyV") {
+          const blocked = caretFoldBoundary("enter");
+          if (blocked) unfoldOne(blocked);
         }
         if (el._complete.classList.contains("open")) {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1920,20 +2435,20 @@
       if (!el._loaded || pathChanged) {
         el._path = path;
         el._fullText = content;
-        el._foldStarts.clear();
         el._foldable = el._computeFoldable(el._fullText);
-        el._viewItems = el._sourceLines().map((_, idx) => ({ line: idx + 1 }));
-        el._ta.value = el._fullText;
-        el._ta.readOnly = false;
-        el._hl.innerHTML = highlightCode(el._fullText, el._lang);
+        el._restoreFolds();
         el._loaded = true;
-      } else if (!focused || el._foldStarts.size) {
-        if (content !== el._fullText) {
-          el._fullText = content;
-          el._foldStarts.clear();
-          el._foldable = el._computeFoldable(el._fullText);
-          el._rebuildView(false);
-        }
+        el._rebuildView(false);
+      } else if (!focused && content !== el._fullText) {
+        el._fullText = content;
+        el._foldable = el._computeFoldable(el._fullText);
+        const valid = new Set();
+        el._foldStarts.forEach((start) => {
+          const info = el._foldable.get(start);
+          if (info && info.end > start) valid.add(start);
+        });
+        el._foldStarts = valid;
+        el._rebuildView(false);
       }
       el._blameOn = wkv.blame === "1";
       el._blameLines = parseBlame(decodeURIComponent(wkv.blamelines || ""));
@@ -1954,15 +2469,21 @@
       el._dirty = new Set(decodeURIComponent(wkv.dirty || "").split(";").filter(Boolean));
       renderTabs(el, decodeURIComponent(wkv.tabs || ""), path, w, wid);
 
-      // When the debugger stops on a line, scroll it into view.
-      if (el._debugline > 0) {
-        const bodyEl = el.querySelector(".zed-body");
-        if (bodyEl) bodyEl.scrollTop = Math.max(0, (el._debugline - 5) * 20);
+      // When the debugger stops on a line, reveal it (unfolding the block that
+      // contains it) and scroll it into view.
+      if (el._debugline > 0 && el._debugline !== el._lastDebugLine) {
+        el._lastDebugLine = el._debugline;
+        if (el._revealSourceLine) el._revealSourceLine(el._debugline, 5);
+      } else if (el._debugline <= 0) {
+        el._lastDebugLine = -1;
       }
       const jump = parseInt(wkv.jump, 10);
       if (jump && jump > 0) {
-        const bodyEl = el.querySelector(".zed-body");
-        bodyEl.scrollTop = Math.max(0, (jump - 3) * 20);
+        if (el._revealSourceLine) el._revealSourceLine(jump, 3);
+        else {
+          const bodyEl = el.querySelector(".zed-body");
+          bodyEl.scrollTop = Math.max(0, (jump - 3) * 20);
+        }
       }
 
       // presence: "sessionId,color;sessionId,color;..."
@@ -2797,7 +3318,7 @@
     const foldBtn = document.createElement("button");
     foldBtn.className = "zed-tool-btn zed-fold-btn" + (el._foldStarts.size ? " active" : "");
     foldBtn.textContent = el._foldStarts.size ? "Unfold" : "Fold";
-    foldBtn.title = "Toggle indentation-based code folding";
+    foldBtn.title = "Toggle code folding (Ctrl+K Ctrl+0 / Ctrl+K Ctrl+J)";
     foldBtn.disabled = !el._foldable.size;
     foldBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -3522,6 +4043,10 @@
       { label: "Reset desktop icons", icon: "⌗", act: () => resetDesktopIcons() },
       { label: "Focus next window", icon: "⇥", key: "Alt+Tab", need: "win", act: () => focusNextWindow() },
       { sep: true },
+      { label: "Fold at cursor", icon: "▸", need: "win",
+        act: () => withActiveEditor((el) => el._foldAtCursor()) },
+      { label: "Unfold at cursor", icon: "▾", need: "win",
+        act: () => withActiveEditor((el) => el._unfoldAtCursor()) },
       { label: "Toggle code folding", icon: "▸", need: "win",
         act: () => withActiveEditor((el) => el._toggleFoldAll()) },
       { label: "Toggle git blame", icon: "⎇", need: "win",
@@ -3711,6 +4236,10 @@
       ["Ctrl/Cmd + Shift + P", "Command palette"],
       ["Ctrl/Cmd + Shift + F", "Format the current editor document"],
       ["Ctrl/Cmd + S", "Save the current editor file"],
+      ["Ctrl/Cmd + Shift + [", "Fold the block at the cursor"],
+      ["Ctrl/Cmd + Shift + ]", "Unfold the block at the cursor"],
+      ["Ctrl/Cmd + K, Ctrl+0", "Fold all blocks"],
+      ["Ctrl/Cmd + K, Ctrl+J", "Unfold all blocks"],
       ["Tab (in editor)", "Insert 2 spaces"],
       ["( [ { \" \u2019", "Auto-close pairs"],
       ["\u26f6 button", "Maximize / restore a window"],
@@ -3756,6 +4285,10 @@
     { label: "New Search panel", run: () => send("OPEN app=search x=60 y=60 w=520 h=420") },
     { label: "New Widgets demo", run: () => send("OPEN app=widgets x=60 y=60 w=380 h=280") },
     { label: "Format document", run: () => withActiveEditor((el) => el._format()) },
+    { label: "Fold at cursor", run: () => withActiveEditor((el) => el._foldAtCursor()) },
+    { label: "Unfold at cursor", run: () => withActiveEditor((el) => el._unfoldAtCursor()) },
+    { label: "Fold all", run: () => withActiveEditor((el) => el._foldAll()) },
+    { label: "Unfold all", run: () => withActiveEditor((el) => el._unfoldAll(true)) },
     { label: "Toggle code folding", run: () => withActiveEditor((el) => el._toggleFoldAll()) },
     { label: "Toggle git blame", run: () => withActiveEditor((el) => el._toggleBlame()) },
     { label: "Go to file... (Ctrl+P)", run: () => openFuzzyFinder() },
