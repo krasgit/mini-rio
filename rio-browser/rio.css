@@ -367,13 +367,15 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 }
 .modal-msg{ font-size:13px; color:var(--ink); margin-bottom:16px; line-height:1.4; }
 .modal-actions{ display:flex; justify-content:flex-end; gap:8px; }
-.modal-cancel, .modal-confirm{
+.modal-cancel, .modal-confirm, .modal-save{
   font-family:var(--mono); font-size:12px; padding:6px 14px; border-radius:6px; cursor:pointer; border:1px solid;
 }
 .modal-cancel{ background:transparent; border-color:var(--border); color:var(--ink-soft); }
 .modal-cancel:hover{ border-color:var(--border-active); color:var(--ink); }
 .modal-confirm{ background:var(--danger); border-color:var(--danger); color:#fff; }
 .modal-confirm:hover{ opacity:.85; }
+.modal-save{ background:var(--accent); border-color:var(--accent); color:#111; font-weight:600; }
+.modal-save:hover{ opacity:.85; }
 .modalbox:has(.shortcuts-list){ width:min(420px, 90vw); }
 .shortcuts-title{ font-weight:600; }
 .shortcuts-list{ display:flex; flex-direction:column; gap:6px; margin-bottom:16px; }

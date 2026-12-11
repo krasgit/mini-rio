@@ -43,9 +43,16 @@ public class EditorView implements View {
                 Vfs.Node n = resolve(path);
                 if (n != null) {
                     n.content = value;
-                    collab.persist(path, value);
+                    collab.markDirty(path);
                     collab.broadcastChange(path, listener, host.windowId());
                 }
+            }
+            @Override public boolean isDirty(String path) { return collab.isDirty(path); }
+            @Override public void save(String path) {
+                if (!path.isEmpty()) collab.persist(path, getContent(path));
+            }
+            @Override public void discard(String path) {
+                if (!path.isEmpty()) collab.reload(path, listener, host.windowId());
             }
             @Override public void subscribe(String path) {
                 collab.subscribe(path, listener, host.windowId(), sessionId, color);

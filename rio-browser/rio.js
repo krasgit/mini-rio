@@ -501,6 +501,51 @@
     return html;
   }
 
+  // Any code editor in this window with unsaved buffers, deduped by path.
+  function dirtyEditors(w) {
+    const items = [];
+    const seen = new Set();
+    if (!w || !w.domContainer) return items;
+    Array.prototype.forEach.call(w.domContainer.querySelectorAll(".zed-editor"), (el) => {
+      if (!el._dirty) return;
+      el._dirty.forEach((path) => {
+        if (seen.has(path)) return;
+        seen.add(path);
+        items.push({ el, path });
+      });
+    });
+    return items;
+  }
+
+  function sendDirtyOp(w, items, op) {
+    items.forEach((it) => {
+      send("ACTION id=" + w.id + " widget=" + it.el._rwWidgetId + " op=" + op +
+        " value=" + encodeURIComponent(it.path));
+    });
+  }
+
+  function requestCloseWindow(w) {
+    const items = dirtyEditors(w);
+    if (!items.length) {
+      send("CLOSE id=" + w.id);
+      return;
+    }
+    const msg = items.length === 1
+      ? "This file has unsaved changes."
+      : items.length + " files have unsaved changes.";
+    showChoiceModal(msg, [
+      { label: "Cancel", kind: "modal-cancel" },
+      { label: "Discard all", kind: "modal-confirm", act: () => {
+        sendDirtyOp(w, items, "discard");
+        send("CLOSE id=" + w.id);
+      } },
+      { label: "Save all", kind: "modal-save", act: () => {
+        sendDirtyOp(w, items, "save");
+        send("CLOSE id=" + w.id);
+      } },
+    ]);
+  }
+
   function removeWindow(id) {
     const w = wins.get(id);
     if (!w) return;
@@ -972,7 +1017,7 @@
       el._blameCol = el.querySelector(".zed-blame");
       el._lang = "text"; el._loaded = false; el._marks = {}; el._path = "";
       el._breakpoints = {}; el._debugline = -1;
-      el._pending = new Map();
+      el._dirty = new Set();
       el._fullText = "";
       el._foldStarts = new Set();
       el._foldable = new Map();
@@ -1284,8 +1329,6 @@
         syncStatus();
         revealCaret();
         if (el._path) {
-          el._pending.set(el._path, el._fullText);
-          syncTabDirty(el);
           lspTrackDoc(el, el._path, el._fullText);
         }
         send("ACTION id=" + w.id + " widget=" + wid + " op=change value=" + encodeURIComponent(el._fullText));
@@ -1662,7 +1705,10 @@
           ta.selectionStart = ta.selectionEnd = s + 2;
           emitChange();
         } else if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-          e.preventDefault(); // content already syncs live; kept as a harmless no-op
+          e.preventDefault();
+          if (el._path) {
+            send("ACTION id=" + w.id + " widget=" + wid + " op=save value=" + encodeURIComponent(el._path));
+          }
         } else if (pairs[e.key]) {
           // auto-close: wraps the selection if any, else inserts an empty pair
           e.preventDefault();
@@ -1905,9 +1951,7 @@
       if (el._syncBlame) el._syncBlame();
       if (el._syncStatus) el._syncStatus();
 
-      if (el._pending && el._pending.has(path) && el._pending.get(path) === content) {
-        el._pending.delete(path);
-      }
+      el._dirty = new Set(decodeURIComponent(wkv.dirty || "").split(";").filter(Boolean));
       renderTabs(el, decodeURIComponent(wkv.tabs || ""), path, w, wid);
 
       // When the debugger stops on a line, scroll it into view.
@@ -2686,22 +2730,6 @@
     bar.style.display = viewerList.length ? "flex" : "none";
   }
 
-  function syncTabDirty(el) {
-    if (!el._tabsBar) return;
-    Array.prototype.forEach.call(el._tabsBar.querySelectorAll(".zed-tab"), (chip) => {
-      const exists = chip.querySelector(".zed-tab-dirty");
-      const pending = el._pending && el._pending.has(chip._path);
-      if (pending && !exists) {
-        const dirty = document.createElement("span");
-        dirty.className = "zed-tab-dirty";
-        dirty.title = "Unsaved changes";
-        chip.insertBefore(dirty, chip.firstChild);
-      } else if (!pending && exists) {
-        exists.remove();
-      }
-    });
-  }
-
   function renderTabs(el, tabsText, activePath, w, wid) {
     const bar = el._tabsBar;
     const list = tabsText.split(";").filter(Boolean).map((entry) => {
@@ -2714,10 +2742,10 @@
       const chip = document.createElement("div");
       chip.className = "zed-tab" + (t.path === activePath ? " active" : "");
       chip._path = t.path;
-      if (el._pending && el._pending.has(t.path)) {
+      if (el._dirty && el._dirty.has(t.path)) {
         const dirty = document.createElement("span");
         dirty.className = "zed-tab-dirty";
-        dirty.title = "Unsaved changes";
+        dirty.title = "Unsaved changes (Ctrl+S to save)";
         chip.appendChild(dirty);
       }
       const label = document.createElement("span");
@@ -2727,7 +2755,22 @@
       close.textContent = "×";
       close.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        send("ACTION id=" + w.id + " widget=" + wid + " op=closetab value=" + encodeURIComponent(t.path));
+        const p = t.path;
+        if (el._dirty && el._dirty.has(p)) {
+          showChoiceModal('"' + t.name + '" has unsaved changes.', [
+            { label: "Cancel", kind: "modal-cancel" },
+            { label: "Discard", kind: "modal-confirm", act: () => {
+              send("ACTION id=" + w.id + " widget=" + wid + " op=discard value=" + encodeURIComponent(p));
+              send("ACTION id=" + w.id + " widget=" + wid + " op=closetab value=" + encodeURIComponent(p));
+            } },
+            { label: "Save", kind: "modal-save", act: () => {
+              send("ACTION id=" + w.id + " widget=" + wid + " op=save value=" + encodeURIComponent(p));
+              send("ACTION id=" + w.id + " widget=" + wid + " op=closetab value=" + encodeURIComponent(p));
+            } },
+          ]);
+        } else {
+          send("ACTION id=" + w.id + " widget=" + wid + " op=closetab value=" + encodeURIComponent(p));
+        }
       });
       chip.appendChild(label);
       chip.appendChild(close);
@@ -3039,7 +3082,7 @@
     // --- close / maximize ---
     w.tag.addEventListener("click", (e) => {
       const act = e.target.getAttribute("data-act");
-      if (act === "close") send("CLOSE id=" + w.id);
+      if (act === "close") requestCloseWindow(w);
       else if (act === "maximize") toggleMaximize(w);
       else if (act === "minimize") minimizeWindow(w);
     });
@@ -3459,7 +3502,7 @@
         act: () => { window.location.href = "export?pass=" + encodeURIComponent(currentPass); } },
       { sep: true },
       { label: "Close window", icon: "✕", key: "Ctrl+W", need: "win",
-        act: () => { const w = activeWin(); if (w) send("CLOSE id=" + w.id); } },
+        act: () => { const w = activeWin(); if (w) requestCloseWindow(w); } },
     ],
     edit: () => [
       { label: "Undo", icon: "↶", key: "Ctrl+Z", need: "win", act: () => sendKeyToActive("z", true, false) },
@@ -3639,6 +3682,27 @@
     m.style.display = "flex";
   }
 
+  // Same modal shell, but with any number of buttons (e.g. Cancel / Discard / Save).
+  function showChoiceModal(message, choices) {
+    const m = ensureModal();
+    const box = m.querySelector(".modalbox");
+    box.innerHTML = '<div class="modal-msg"></div><div class="modal-actions"></div>';
+    box.querySelector(".modal-msg").textContent = message;
+    const actions = box.querySelector(".modal-actions");
+    choices.forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = c.kind || "modal-cancel";
+      b.textContent = c.label;
+      b.addEventListener("click", () => {
+        closeModal();
+        if (c.act) c.act();
+      });
+      actions.appendChild(b);
+    });
+    m.style.display = "flex";
+  }
+
   function showShortcuts() {
     const m = ensureModal();
     const box = m.querySelector(".modalbox");
@@ -3646,7 +3710,7 @@
       ["Ctrl/Cmd + P", "Go to file"],
       ["Ctrl/Cmd + Shift + P", "Command palette"],
       ["Ctrl/Cmd + Shift + F", "Format the current editor document"],
-      ["Ctrl/Cmd + S", "No-op \u2014 content autosaves live, every keystroke"],
+      ["Ctrl/Cmd + S", "Save the current editor file"],
       ["Tab (in editor)", "Insert 2 spaces"],
       ["( [ { \" \u2019", "Auto-close pairs"],
       ["\u26f6 button", "Maximize / restore a window"],

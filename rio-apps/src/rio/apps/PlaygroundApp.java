@@ -83,6 +83,9 @@ public class PlaygroundApp implements App, DomApp {
         CodeEditorWidget.CollabPort port = new CodeEditorWidget.CollabPort() {
             @Override public String getContent(String path) { return buffer; }
             @Override public void setContent(String path, String value) { buffer = value; }
+            @Override public boolean isDirty(String path) { return false; }
+            @Override public void save(String path) { }
+            @Override public void discard(String path) { }
             @Override public void subscribe(String path) { }
             @Override public void unsubscribe(String path) { }
             @Override public String language(String path) { return "java"; }

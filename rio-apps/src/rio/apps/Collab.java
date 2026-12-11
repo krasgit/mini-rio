@@ -25,10 +25,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * own buffer clobbered mid-keystroke, but two people typing in the
  * same file at once can still lose one side's edits.
  *
- * CAUTION: because this now writes straight through to real files on
- * disk (see {@link #persist}), pointing mini-rio at a directory you
- * care about means every keystroke in the editor is an immediate,
- * un-undoable write to those files. There's no confirmation step.
+ * CAUTION: edits stay in the in-memory VFS until the client presses
+ * Ctrl+S (or an explicit save action). Only {@link #persist} writes
+ * straight through to real files on disk; {@link #isDirty} tracks the
+ * paths whose buffer differs from what is on disk. There is no
+ * confirmation step before a save.
  */
 public final class Collab {
 
@@ -65,14 +66,62 @@ public final class Collab {
 
     // ---------------- disk persistence ----------------
 
+    /** Paths whose in-memory content has changes that are not written to disk yet. */
+    private final Set<String> dirty = ConcurrentHashMap.newKeySet();
+
+    public void markDirty(String vfsPath) {
+        if (vfsPath != null && !vfsPath.isEmpty()) dirty.add(vfsPath);
+    }
+
+    public boolean isDirty(String vfsPath) {
+        return vfsPath != null && dirty.contains(vfsPath);
+    }
+
+    public void clearDirty(String vfsPath) {
+        if (vfsPath != null) dirty.remove(vfsPath);
+    }
+
     /** Writes a file's current content straight through to disk. Best-effort; logs on failure. */
     public void persist(String vfsPath, String content) {
         if (root == null) return;
         try {
             Files.writeString(resolveDiskPath(vfsPath), content, StandardCharsets.UTF_8);
+            dirty.remove(vfsPath);
         } catch (IOException e) {
             System.err.println("rio: failed to persist " + vfsPath + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Throw away unsaved changes for one file: reload the disk copy into the
+     * shared VFS and notify every other viewer. Returns false if the file
+     * cannot be read back.
+     */
+    public boolean reload(String vfsPath, ChangeListener exceptListener, long exceptWindowId) {
+        if (root == null || vfsPath == null || vfsPath.isEmpty()) return false;
+        try {
+            String content = Files.readString(resolveDiskPath(vfsPath), StandardCharsets.UTF_8);
+            Vfs.Node n = nodeAt(vfsPath);
+            if (n == null || n.dir) return false;
+            n.content = content;
+            dirty.remove(vfsPath);
+            broadcastChange(vfsPath, exceptListener, exceptWindowId);
+            return true;
+        } catch (IOException e) {
+            System.err.println("rio: failed to reload " + vfsPath + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    private Vfs.Node nodeAt(String vfsPath) {
+        Vfs.Node cur = vfs.root;
+        for (String seg : vfsPath.split("/")) {
+            if (seg.isEmpty()) continue;
+            if (cur.children == null) return null;
+            cur = cur.children.get(seg);
+            if (cur == null) return null;
+        }
+        return cur;
     }
 
     public void mkdir(String vfsPath) {

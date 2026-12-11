@@ -24,7 +24,14 @@ public class CodeEditorWidget extends AbstractWidget {
     /** What this widget needs from a collaboration backend. */
     public interface CollabPort {
         String getContent(String path);
+        /** Update the shared in-memory buffer; disk is only written by {@link #save}. */
         void setContent(String path, String value);
+        /** True when the buffer has changes not yet written to disk. */
+        boolean isDirty(String path);
+        /** Write the current buffer for {@code path} to disk and clear the dirty flag. */
+        void save(String path);
+        /** Discard unsaved changes by reloading {@code path} from disk. */
+        void discard(String path);
         void subscribe(String path);
         void unsubscribe(String path);
         String language(String path);
@@ -146,6 +153,11 @@ public class CodeEditorWidget extends AbstractWidget {
         StringBuilder tabsBlob = new StringBuilder();
         for (Tab t : tabs) tabsBlob.append(t.path).append(',').append(t.name).append(';');
 
+        StringBuilder dirtyBlob = new StringBuilder();
+        for (Tab t : tabs) {
+            if (collab.isDirty(t.path)) dirtyBlob.append(t.path).append(';');
+        }
+
         String marks = boundPath.isEmpty() ? "" : collab.gutterMarks(boundPath);
         String viewers = boundPath.isEmpty() ? "" : collab.viewers(boundPath);
         String blameLines = (blameOn && !boundPath.isEmpty()) ? collab.blame(boundPath) : "";
@@ -170,6 +182,7 @@ public class CodeEditorWidget extends AbstractWidget {
                 + " path=" + Wire.encode(boundPath)
                 + " content=" + Wire.encode(content == null ? "" : content)
                 + " tabs=" + Wire.encode(tabsBlob.toString())
+                + " dirty=" + Wire.encode(dirtyBlob.toString())
                 + " viewers=" + Wire.encode(viewers)
                 + " marks=" + Wire.encode(marks)
                 + " blame=" + (blameOn ? "1" : "0")
@@ -184,9 +197,20 @@ public class CodeEditorWidget extends AbstractWidget {
     public void onAction(String op, String value) {
         switch (op) {
             case "change":
+                // Buffer only: Ctrl+S (or an explicit save action) writes to disk.
                 if (!boundPath.isEmpty()) collab.setContent(boundPath, value);
                 else untitledBuffer = value;
                 break;
+            case "save": {
+                String path = (value == null || value.isEmpty()) ? boundPath : value;
+                if (!path.isEmpty()) collab.save(path);
+                break;
+            }
+            case "discard": {
+                String path = (value == null || value.isEmpty()) ? boundPath : value;
+                if (!path.isEmpty()) collab.discard(path);
+                break;
+            }
             case "open":
                 if (openRequestListener != null) openRequestListener.accept(value);
                 break;
@@ -228,7 +252,7 @@ public class CodeEditorWidget extends AbstractWidget {
                 break;
             }
             default:
-                // "save" is a no-op -- content is already live via setContent on every change
+                // unknown op -- ignore
         }
     }
 }
