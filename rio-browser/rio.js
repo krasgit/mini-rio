@@ -702,7 +702,8 @@
       const ta = el.querySelector(".zed-textarea");
       const hl = el.querySelector(".zed-highlight");
       const gutter = el.querySelector(".zed-gutter");
-      el._ta = ta; el._hl = hl; el._gutter = gutter; el._tabsBar = el.querySelector(".zed-tabs");
+      const body = el.querySelector(".zed-body");
+      el._ta = ta; el._hl = hl; el._gutter = gutter; el._body = body; el._tabsBar = el.querySelector(".zed-tabs");
       el._statusLeft = el.querySelector(".zed-status-left");
       el._statusRight = el.querySelector(".zed-status-right");
       el._complete = el.querySelector(".zed-complete");
@@ -778,7 +779,7 @@
           html += '<div class="blame-line" title="' + escapeHtml(title) + '">' + escapeHtml(label) + "</div>";
         });
         el._blameCol.innerHTML = html;
-        el._blameCol.scrollTop = ta.scrollTop;
+        el._blameCol.scrollTop = body.scrollTop;
       }
       el._syncBlame = syncBlame;
 
@@ -823,6 +824,7 @@
             off += (viewLines[idx] || "").length + 1;
           }
         }
+        syncEditorSize();
         syncGutter();
         syncBlame();
         syncStatus();
@@ -900,6 +902,35 @@
       }
       el._syncGutter = syncGutter;
 
+      const LINE_HEIGHT = 20;
+      const PAD_TOP = 10;
+
+      // Grow the textarea to the full document so .zed-body stays the only
+      // scroll container. Otherwise wheel scrolling moves the code but leaves
+      // the gutter (and its breakpoint dots) behind.
+      function syncEditorSize() {
+        const height = Math.max(hl.offsetHeight, body.clientHeight);
+        const width = Math.max(hl.scrollWidth, body.clientWidth);
+        if (ta.style.height !== height + "px") ta.style.height = height + "px";
+        if (ta.style.width !== width + "px") ta.style.width = width + "px";
+        if (ta.scrollTop) ta.scrollTop = 0;
+        if (ta.scrollLeft) ta.scrollLeft = 0;
+      }
+      el._syncEditorSize = syncEditorSize;
+
+      // Keep the caret visible in the body-based scroll model.
+      function revealCaret() {
+        if (document.activeElement !== ta) return;
+        const before = ta.value.substring(0, ta.selectionStart);
+        const viewLine = before.split("\n").length;
+        const top = PAD_TOP + (viewLine - 1) * LINE_HEIGHT;
+        const bottom = top + LINE_HEIGHT;
+        if (top < body.scrollTop) body.scrollTop = Math.max(0, top - LINE_HEIGHT);
+        else if (bottom > body.scrollTop + body.clientHeight) {
+          body.scrollTop = bottom - body.clientHeight + LINE_HEIGHT;
+        }
+      }
+
       function hasDiagnosticAt(line) {
         return (el._diagnostics || []).some((diagnostic) => {
           const range = diagnostic.range;
@@ -910,7 +941,7 @@
 
       function sourceLineAt(event) {
         const rect = ta.getBoundingClientRect();
-        const index = Math.max(0, Math.floor((event.clientY - rect.top + ta.scrollTop - 10) / 20));
+        const index = Math.max(0, Math.floor((event.clientY - rect.top - PAD_TOP) / LINE_HEIGHT));
         const item = el._viewItems[Math.min(index, el._viewItems.length - 1)];
         return item ? item.line : 1;
       }
@@ -981,10 +1012,10 @@
       }
       el._syncStatus = syncStatus;
       function syncScroll() {
-        hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft;
-        gutter.scrollTop = ta.scrollTop;
-        if (el._blameCol) el._blameCol.scrollTop = ta.scrollTop;
+        gutter.scrollTop = body.scrollTop;
+        if (el._blameCol) el._blameCol.scrollTop = body.scrollTop;
       }
+      el._syncScroll = syncScroll;
       function emitChange() {
         el._fullText = ta.value;
         el._foldStarts.clear();
@@ -992,9 +1023,11 @@
         el._foldable = computeFoldable(el._fullText);
         el._viewItems = sourceLines().map((_, idx) => ({ line: idx + 1 }));
         hl.innerHTML = highlightCode(el._fullText, el._lang);
+        syncEditorSize();
         syncGutter();
         syncBlame();
         syncStatus();
+        revealCaret();
         if (el._path) {
           el._pending.set(el._path, el._fullText);
           syncTabDirty(el);
@@ -1283,7 +1316,7 @@
         if (!el._foldStarts.size) return;
         e.preventDefault();
         const rect = ta.getBoundingClientRect();
-        const idx = Math.max(0, Math.floor((e.clientY - rect.top + ta.scrollTop - 10) / 20));
+        const idx = Math.max(0, Math.floor((e.clientY - rect.top - PAD_TOP) / LINE_HEIGHT));
         const item = el._viewItems[Math.min(idx, el._viewItems.length - 1)];
         const srcLine = item ? item.line : 1;
         unfoldAll(false);
@@ -1292,12 +1325,24 @@
         for (let i = 0; i < srcLine - 1; i++) off += (lines[i] || "").length + 1;
         ta.focus();
         ta.selectionStart = ta.selectionEnd = off;
+        syncEditorSize();
         syncScroll();
+        revealCaret();
       });
       ta.addEventListener("focus", () => { if (el._foldStarts.size) unfoldAll(true); });
-      ta.addEventListener("scroll", syncScroll);
-      ta.addEventListener("keyup", syncStatus);
-      ta.addEventListener("click", syncStatus);
+      body.addEventListener("scroll", syncScroll, { passive: true });
+      ta.addEventListener("scroll", () => {
+        // Safety net: if the browser still scrolls the textarea internally,
+        // move that offset onto the body instead of letting the gutter drift.
+        if (ta.scrollTop || ta.scrollLeft) {
+          body.scrollTop += ta.scrollTop;
+          body.scrollLeft += ta.scrollLeft;
+          ta.scrollTop = 0; ta.scrollLeft = 0;
+        }
+        syncScroll();
+      });
+      ta.addEventListener("keyup", () => { syncStatus(); revealCaret(); });
+      ta.addEventListener("click", () => { syncStatus(); revealCaret(); });
       ta.addEventListener("keydown", (e) => {
         const pairs = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'" };
         const closers = ")]}\"'";
@@ -1600,6 +1645,7 @@
         delete el._pendingActionEdits[path];
         el._applyTextEdits(el, edits);
       }
+      if (el._syncEditorSize) el._syncEditorSize();
       el._syncGutter(); // always reflect latest marks/breakpoints/debug line
       if (el._syncBlame) el._syncBlame();
       if (el._syncStatus) el._syncStatus();
@@ -3012,7 +3058,13 @@
   let desktopResizeTimer = null;
   window.addEventListener("resize", () => {
     clearTimeout(desktopResizeTimer);
-    desktopResizeTimer = setTimeout(renderDesktopIcons, 150);
+    desktopResizeTimer = setTimeout(() => {
+      renderDesktopIcons();
+      document.querySelectorAll(".zed-editor").forEach((ed) => {
+        if (ed._syncEditorSize) ed._syncEditorSize();
+        if (ed._syncScroll) ed._syncScroll();
+      });
+    }, 150);
   });
 
   /* ---------------- Sidebar drawer (hamburger menu) ---------------- */
