@@ -40,16 +40,7 @@ public class PlaygroundApp implements App, DomApp {
         void repaint(Window w);
     }
 
-    private static final String SAMPLE =
-            "public class Main {\n"
-            + "    public static void main(String[] args) {\n"
-            + "        int sum = 0;\n"
-            + "        for (int i = 1; i <= 5; i++) {\n"
-            + "            sum = sum + i;\n"
-            + "        }\n"
-            + "        System.out.println(\"sum 1..5 = \" + sum);\n"
-            + "    }\n"
-            + "}\n";
+    private static final String SAMPLE = PlaygroundProject.SAMPLE;
 
     private final DebuggerApp.Toolchain tc;
     private final Path workspaceRoot;
@@ -171,7 +162,7 @@ public class PlaygroundApp implements App, DomApp {
 
     /** Write the current buffer to workspaceRoot/.playground/src/Main.java and return the project dir. */
     private Path snapshot() throws IOException {
-        Path dir = workspaceRoot.resolve(".playground");
+        Path dir = PlaygroundProject.dir(workspaceRoot);
         Path src = dir.resolve("src");
         Files.createDirectories(src);
         Files.writeString(src.resolve("Main.java"), buffer, StandardCharsets.UTF_8);

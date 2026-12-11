@@ -75,10 +75,10 @@ public class AgentsView implements View {
         root.add(new Label(0, 0, "GC monitor (server runtime)"), 0);
         root.add(gcLabel, 0);
         root.add(gcRow, 0);
-        root.add(new Label(0, 0, "Profiler (sampling, .playground project)"), 0);
+        root.add(new Label(0, 0, "Profiler (sampling; auto-creates .playground sample)"), 0);
         root.add(profile, 0);
         root.add(profBlock, 3);
-        root.add(new Label(0, 0, "Tracer (@Trace output)"), 0);
+        root.add(new Label(0, 0, "Tracer (@Trace output; auto-creates .playground sample)"), 0);
         root.add(traced, 0);
         root.add(traceBlock, 3);
     }
@@ -135,6 +135,15 @@ public class AgentsView implements View {
 
     // ---------------------------------------------------------------- profiler
 
+    /** Shared guard: without a compiler jar the build would hang on a null classpath. */
+    private boolean toolchainReady(String who, boolean profiler) {
+        if (tc != null && tc.usable()) return true;
+        String msg = "[" + who + "] compiler toolchain not found; "
+                + "start the server with MINI_HOME pointing at a mini-compiler dist\n";
+        if (profiler) setHotspots(msg); else setTrace(msg);
+        return false;
+    }
+
     private void profileAsync() {
         new Thread(new Runnable() {
             @Override public void run() { profile(); }
@@ -142,18 +151,32 @@ public class AgentsView implements View {
     }
 
     private void profile() {
+        if (!toolchainReady("profiler", true)) return;
+        Path project = PlaygroundProject.dir(workspaceRoot);
+        String note = "";
+        try {
+            if (PlaygroundProject.ensure(workspaceRoot)) {
+                note = "[profiler] no .playground project; created sample at " + project + "\n";
+            }
+        } catch (IOException e) {
+            profStatus = "error";
+            setHotspots("[profiler] cannot prepare " + project + ": " + e.getMessage());
+            return;
+        }
         profStatus = "building";
-        setHotspots("[profiler] compiling project ...\n");
-        Path project = workspaceRoot.resolve(".playground");
+        setHotspots(note + "[profiler] compiling project ...\n");
         String binary;
         try {
             binary = compile(project);
         } catch (RunException e) {
-            setHotspots("[profiler] build failed:\n" + e.getMessage());
+            setHotspots(note + "[profiler] build failed:\n" + e.getMessage());
+            return;
+        } catch (RuntimeException e) {
+            setHotspots(note + "[profiler] build failed: " + e);
             return;
         }
         profStatus = "sampling";
-        setHotspots("[profiler] sampling " + binary + " for ~3s ...\n");
+        setHotspots(note + "[profiler] sampling " + binary + " for ~3s ...\n");
         GdbMi g;
         try {
             List<String> cmd = new ArrayList<>();
@@ -170,12 +193,13 @@ public class AgentsView implements View {
             });
             g.awaitReady(5000);
         } catch (IOException e) {
-            setHotspots("[profiler] cannot launch gdb: " + e.getMessage());
+            setHotspots(note + "[profiler] cannot launch gdb: " + e.getMessage());
             return;
         }
         Map<String, Integer> hits = g.sampleProfile(3000, 50);
         g.quit();
         StringBuilder sb = new StringBuilder();
+        sb.append(note);
         sb.append("hotspots (samples):\n");
         List<Map.Entry<String, Integer>> entries = new ArrayList<>(hits.entrySet());
         entries.sort((a, b) -> b.getValue().intValue() - a.getValue().intValue());
@@ -204,25 +228,41 @@ public class AgentsView implements View {
     }
 
     private void trace() {
+        if (!toolchainReady("tracer", false)) return;
+        Path project = PlaygroundProject.dir(workspaceRoot);
+        String note = "";
+        try {
+            if (PlaygroundProject.ensure(workspaceRoot)) {
+                note = "[tracer] no .playground project; created sample at " + project + "\n";
+            }
+        } catch (IOException e) {
+            traceStatus = "error";
+            setTrace("[tracer] cannot prepare " + project + ": " + e.getMessage());
+            return;
+        }
         traceStatus = "building";
-        setTrace("[tracer] compiling + running .playground ...\n");
-        Path project = workspaceRoot.resolve(".playground");
+        setTrace(note + "[tracer] compiling + running .playground ...\n");
         String binary;
         try {
             binary = compile(project);
         } catch (RunException e) {
-            setTrace("[tracer] build failed:\n" + e.getMessage());
+            setTrace(note + "[tracer] build failed:\n" + e.getMessage());
+            return;
+        } catch (RuntimeException e) {
+            setTrace(note + "[tracer] build failed: " + e);
             return;
         }
         StringBuilder out = new StringBuilder();
+        out.append(note);
+        boolean traced = false;
         try {
             Process p = new ProcessBuilder(binary).start();
             String so = readAll(p.getInputStream());
             p.waitFor(30, TimeUnit.SECONDS);
             for (String line : so.split("\n")) {
-                if (line.contains("[trace")) out.append(line).append('\n');
+                if (line.contains("[trace")) { out.append(line).append('\n'); traced = true; }
             }
-            if (out.length() == 0) out.append("(no @Trace output; annotate a method with @Trace and rebuild)\n");
+            if (!traced) out.append("(no @Trace output; annotate a method with @Trace and rebuild)\n");
         } catch (IOException e) {
             out.append("[tracer] run failed: ").append(e.getMessage());
         } catch (InterruptedException e) {
@@ -262,12 +302,11 @@ public class AgentsView implements View {
         cmd.add("-d"); cmd.add(out.toString());
         cmd.addAll(files);
         try {
-            Process p = new ProcessBuilder(cmd).start();
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             String so = readAll(p.getInputStream());
-            String se = readAll(p.getErrorStream());
             boolean done = p.waitFor(60, TimeUnit.SECONDS);
             if (!done) { p.destroyForcibly(); throw new RunException("compiler timed out"); }
-            if (p.exitValue() != 0) throw new RunException("compiler exit " + p.exitValue() + "\n" + so + se);
+            if (p.exitValue() != 0) throw new RunException("compiler exit " + p.exitValue() + "\n" + so);
         } catch (IOException e) {
             throw new RunException("cannot run compiler: " + e.getMessage());
         } catch (InterruptedException e) {

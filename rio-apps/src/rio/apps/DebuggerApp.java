@@ -133,6 +133,7 @@ public class DebuggerApp implements App, DomApp {
         }
 
         String compilerClasspath() {
+            if (compilerJar == null) return "";
             return depsClasspath == null || depsClasspath.isEmpty() ? compilerJar : compilerJar + ":" + depsClasspath;
         }
 
