@@ -112,6 +112,33 @@ public class EditorView implements View {
         if (editor != null) editor.setDebugLine(path, line);
     }
 
+    /**
+     * Show a gdb stop by absolute or workspace-relative source path. Only files
+     * that exist in the Vfs and have a .java extension are marked; runtime C
+     * frames (or unknown paths) just clear the previous marker.
+     */
+    public void showDebugStop(String path, int line) {
+        if (editor == null) return;
+        if (line <= 0 || path == null || !path.endsWith(".java")) { editor.clearDebugLine(); return; }
+        String vfsPath = toVfsPath(path);
+        Vfs.Node n = vfsPath == null ? null : resolve(vfsPath);
+        if (n == null || n.dir) { editor.clearDebugLine(); return; }
+        if (!vfsPath.equals(editor.getBoundPath())) editor.openFile(vfsPath, n.name);
+        editor.setDebugLine(vfsPath, line);
+    }
+
+    /** Map an absolute path under the workspace root (or a relative one) to a Vfs path like "/project/x/src/Main.java". */
+    private String toVfsPath(String path) {
+        String p = path.replace('\\', '/');
+        if (collab.root != null) {
+            String root = collab.root.toAbsolutePath().toString().replace('\\', '/');
+            if (root.endsWith("/")) root = root.substring(0, root.length() - 1);
+            if (p.equals(root)) return "/";
+            if (p.startsWith(root + "/")) p = p.substring(root.length());
+        }
+        return p.startsWith("/") ? p : "/" + p;
+    }
+
     public void onBreakpointToggle(java.util.function.BiConsumer<String, Integer> l) {
         if (editor != null) editor.onBreakpointToggle(l);
     }

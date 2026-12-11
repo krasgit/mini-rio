@@ -37,6 +37,10 @@ public class DebuggerView implements View {
     private GdbMi gdb;
     private volatile String status = "idle";
     private volatile String stopLoc = "";
+    /** Just-My-Code: while > 0, a step-into stop in a runtime frame is finished back to Java code. */
+    private volatile boolean steppingInto = false;
+    private volatile int userFrameBudget = 0;
+    private static final int MAX_USER_FRAME_SKIPS = 20;
     private final StringBuilder console = new StringBuilder();
 
     private Label statusLabel;
@@ -61,6 +65,8 @@ public class DebuggerView implements View {
         if (gdb != null) { gdb.quit(); gdb = null; }
         this.projectDir = dir;
         this.mainClass = main;
+        steppingInto = false;
+        userFrameBudget = 0;
         status = "idle";
         stopLoc = "";
         synchronized (console) { console.setLength(0); }
@@ -198,11 +204,15 @@ public class DebuggerView implements View {
                 @Override public void onStopped(GdbMi.Stop s) { handleStop(s); }
                 @Override public void onRunning() { status = "running"; stopLoc = ""; pushLine("", -1); pushUpdate(); }
                 @Override public void onExited(String detail) {
+                    steppingInto = false; userFrameBudget = 0;
                     status = "exited (" + detail + ")"; stopLoc = "";
                     pushLine("", -1); appendConsole("[gdb] " + detail + "\n"); pushUpdate();
                 }
                 @Override public void onConsole(String text) { appendConsole(text); pushUpdate(); }
-                @Override public void onError(String msg) { appendConsole("[gdb error] " + msg + "\n"); pushUpdate(); }
+                @Override public void onError(String msg) {
+                    steppingInto = false; userFrameBudget = 0;
+                    appendConsole("[gdb error] " + msg + "\n"); pushUpdate();
+                }
                 @Override public void onData() { pushUpdate(); }
             });
         } catch (IOException e) {
@@ -228,19 +238,51 @@ public class DebuggerView implements View {
     }
 
     private void handleStop(GdbMi.Stop s) {
+        // Step Into should not strand the user in the C runtime (e.g. mini_alloc_class):
+        // finish those frames automatically until a .java frame is reached.
+        if (steppingInto && userFrameBudget > 0) {
+            userFrameBudget--;
+            if (!isUserFrame(s) && !isRootFrame(s)) {
+                appendConsole("[gdb] step into: skipped runtime frame " + describeStop(s) + "\n");
+                if (gdb != null && gdb.alive()) { gdb.send("-exec-finish"); return; }
+            }
+        }
+        steppingInto = false;
+        userFrameBudget = 0;
         status = "stopped: " + s.reason;
-        stopLoc = (s.file.isEmpty() ? s.func : simpleName(s.file)) + ":" + s.line;
+        stopLoc = describeStop(s);
         appendConsole("[stopped] " + s.reason + " at " + stopLoc + "\n");
-        pushLine(s.file, s.line);
+        pushLine(s.fullname.isEmpty() ? s.file : s.fullname, s.line);
         if (gdb != null) { gdb.send("-stack-list-variables --simple-values"); gdb.send("-stack-list-frames"); }
         pushUpdate();
     }
 
-    private void doContinue() { if (requireStopped("continue")) gdb.cont(); }
-    private void doStep()     { if (requireStopped("step into")) gdb.stepInto(); }
-    private void doNext()     { if (requireStopped("next")) gdb.stepOver(); }
-    private void doStepOut()  { if (requireStopped("step out")) gdb.stepOut(); }
+    private static boolean isUserFrame(GdbMi.Stop s) {
+        return s.file != null && s.file.endsWith(".java");
+    }
+
+    /** Frames with no caller to finish back to. */
+    private static boolean isRootFrame(GdbMi.Stop s) {
+        return "main".equals(s.func) || "__libc_start_main".equals(s.func);
+    }
+
+    private static String describeStop(GdbMi.Stop s) {
+        String where = s.file == null || s.file.isEmpty() ? s.func : simpleName(s.file) + ":" + s.line;
+        return where;
+    }
+
+    private void doContinue() { if (requireStopped("continue")) { steppingInto = false; gdb.cont(); } }
+    private void doStep() {
+        if (!requireStopped("step into")) return;
+        steppingInto = true;
+        userFrameBudget = MAX_USER_FRAME_SKIPS;
+        gdb.stepInto();
+    }
+    private void doNext()     { if (requireStopped("next")) { steppingInto = false; gdb.stepOver(); } }
+    private void doStepOut()  { if (requireStopped("step out")) { steppingInto = false; gdb.stepOut(); } }
     private void doStop() {
+        steppingInto = false;
+        userFrameBudget = 0;
         if (gdb != null) { gdb.quit(); gdb = null; }
         status = "idle"; stopLoc = "";
         pushLine("", -1);

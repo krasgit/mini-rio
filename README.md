@@ -488,7 +488,9 @@ rio е и native IDE за самия Java-subset, който компилато�
   gutter-а на Zed карат истински `gdb --interpreter=mi2` върху native binary (с DWARF),
   през живи stdin/stdout pipes. Reader нишка парсва MI записите и стриймва към браузъра
   текущата позиция, локалните променливи и call stack-а; бутоните са Run/Continue/Step Into/
-  Next/Step Out/Stop. Zed toolbar-ът има 🐞 Debug бутон за текущия файл.
+  Next/Step Out/Stop. Step Into автоматично прескача runtime C frame-ове (напр.
+  `mini_alloc_class`) и се връща в Java кода, вместо да показва `mini_mutator.c`.
+  Zed toolbar-ът има 🐞 Debug бутон за текущия файл.
 
 Това стъпи върху **жив процес в runtime-а** (`mini.platform.Proc.spawn`/`waitpid`/`kill`
 + `Process` live режим със stdin/stdout/stderr pipes) и върху **concurrency-устойчив

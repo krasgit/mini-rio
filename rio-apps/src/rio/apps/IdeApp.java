@@ -218,7 +218,7 @@ public class IdeApp implements App, DomApp {
     private void ensureDockView(State s, String which) {
         if ("debug".equals(which) && s.debug == null) {
             s.debug = new DebuggerView(toolchain.get(), workspaceRoot, "Main");
-            s.debug.setLineListener((file, line) -> s.editor.setDebugLine(s.editor.boundPath(), line));
+            s.debug.setLineListener((file, line) -> s.editor.showDebugStop(file, line));
             s.debugBox = new Box("column", 0);
             s.debugBox.style("width", "100%").style("height", "100%");
             s.debug.mount(s.host);
