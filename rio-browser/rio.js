@@ -399,6 +399,17 @@
       };
       wins.set(id, w);
       wireWindow(w);
+      // Window resize/maximize changes the available width; keep panels clamped.
+      if (typeof ResizeObserver !== "undefined") {
+        w.layoutObserver = new ResizeObserver(() => {
+          if (w.layoutRaf) return;
+          w.layoutRaf = requestAnimationFrame(() => {
+            w.layoutRaf = 0;
+            applyLayout(w);
+          });
+        });
+        w.layoutObserver.observe(w.domContainer);
+      }
     }
     w.label.textContent = title + "  [" + id + "]";
     // A <pre> is not an editable input on mobile browsers, so the virtual
@@ -493,6 +504,8 @@
   function removeWindow(id) {
     const w = wins.get(id);
     if (!w) return;
+    if (w.layoutObserver) w.layoutObserver.disconnect();
+    if (w.layoutRaf) cancelAnimationFrame(w.layoutRaf);
     w.el.remove();
     wins.delete(id);
     renderTaskbar();
@@ -524,6 +537,207 @@
         }
       }
     });
+  }
+
+  /* ---------------- Resizable workbench panels ---------------- */
+  // Sidebar, dock and terminal are plain flex children whose sizes arrive from
+  // the wire as inline styles. Remember user sizes locally and re-apply them
+  // after every widget refresh, so a server repaint can never reset a drag.
+  const LAYOUT_DEFAULTS = { side: 280, dock: 380, terminal: 190 };
+  const LAYOUT_MIN = { side: 160, dock: 240, terminal: 80 };
+  const LAYOUT_MAX = { side: 600, dock: 900, terminal: 720 };
+  const LAYOUT_STORE = "rio.layout";
+
+  function loadPanelSizes() {
+    const out = { side: LAYOUT_DEFAULTS.side, dock: LAYOUT_DEFAULTS.dock, terminal: LAYOUT_DEFAULTS.terminal };
+    try {
+      const raw = JSON.parse(localStorage.getItem(LAYOUT_STORE) || "{}");
+      Object.keys(out).forEach((key) => {
+        const n = parseInt(raw[key], 10);
+        if (Number.isFinite(n) && n > 0) out[key] = n;
+      });
+    } catch (e) { /* localStorage blocked or corrupt -- use defaults */ }
+    return out;
+  }
+
+  const panelSizes = loadPanelSizes();
+
+  function savePanelSizes() {
+    try { localStorage.setItem(LAYOUT_STORE, JSON.stringify(panelSizes)); } catch (e) {}
+  }
+
+  function panelMax(key, panes) {
+    if (key === "terminal" && panes.main) {
+      return Math.max(LAYOUT_MIN.terminal, Math.min(LAYOUT_MAX.terminal, panes.main.clientHeight - 120));
+    }
+    if (key === "side" && panes.work) {
+      const dockW = panes.dock ? panes.dock.offsetWidth : 0;
+      return Math.max(LAYOUT_MIN.side, Math.min(LAYOUT_MAX.side, panes.work.clientWidth - 52 - 280 - dockW));
+    }
+    if (key === "dock" && panes.work) {
+      const sideW = panes.side ? panes.side.offsetWidth : 0;
+      return Math.max(LAYOUT_MIN.dock, Math.min(LAYOUT_MAX.dock, panes.work.clientWidth - 52 - sideW - 280));
+    }
+    return LAYOUT_MAX[key] || 900;
+  }
+
+  function clampPanelSize(key, px, panes) {
+    return Math.max(LAYOUT_MIN[key], Math.min(panelMax(key, panes), Math.round(px)));
+  }
+
+  // Find the workbench panes by structure (ids are positional and reused):
+  // work row = [activity, sidebar, main split, optional dock].
+  function workbenchPanes(w) {
+    if (!w || !w.domContainer) return null;
+    const work = Array.from(w.domContainer.querySelectorAll(".rw-box")).find((box) =>
+      Array.from(box.children).some((c) => !c._rwHandle && c._rwType === "split"));
+    if (!work) return null;
+    const children = Array.from(work.children).filter((c) => !c._rwHandle);
+    const main = children[2] || null;
+    const terminal = main
+      ? Array.from(main.children).find((c) => !c._rwHandle && c._rwType === "terminal") || null
+      : null;
+    return { work, side: children[1] || null, main, dock: children[3] || null, terminal };
+  }
+
+  function applyPanelSize(el, key, panes) {
+    if (!el) return 0;
+    // Clamp only for display: keep the user's preferred size so growing the
+    // window again restores it instead of permanently shrinking the panel.
+    const px = clampPanelSize(key, panelSizes[key], panes);
+    el.style.flex = "0 0 " + px + "px";
+    if (key === "terminal") el.style.height = px + "px";
+    else el.style.width = px + "px";
+    return px;
+  }
+
+  function placeSplitter(handle) {
+    const container = handle._rwContainer;
+    const target = handle._rwTarget;
+    if (!container || !target || !container.contains(target)) {
+      handle.style.display = "none";
+      return;
+    }
+    handle.style.display = "";
+    const cr = container.getBoundingClientRect();
+    const tr = target.getBoundingClientRect();
+    if (handle._rwAxis === "x") {
+      const edge = handle._rwEdge === "left" ? tr.left : tr.right;
+      handle.style.top = "0px";
+      handle.style.height = "100%";
+      handle.style.width = "6px";
+      handle.style.left = Math.round(edge - cr.left - 3) + "px";
+    } else {
+      handle.style.left = "0px";
+      handle.style.width = "100%";
+      handle.style.height = "6px";
+      handle.style.top = Math.round(tr.top - cr.top - 3) + "px";
+    }
+  }
+
+  function splitterTarget(key, panes) {
+    if (key === "side") return panes.side;
+    if (key === "dock") return panes.dock;
+    return panes.terminal;
+  }
+
+  function bindSplitter(handle) {
+    let drag = null;
+
+    function currentSize() {
+      return handle._rwKey === "terminal" ? handle._rwTarget.offsetHeight : handle._rwTarget.offsetWidth;
+    }
+
+    function applyDrag(px) {
+      const key = handle._rwKey;
+      const el = handle._rwTarget;
+      const panes = workbenchPanes(handle._rwWindow);
+      const clamped = panes ? clampPanelSize(key, px, panes) : Math.round(px);
+      panelSizes[key] = clamped;
+      el.style.flex = "0 0 " + clamped + "px";
+      if (key === "terminal") el.style.height = clamped + "px";
+      else el.style.width = clamped + "px";
+      placeSplitter(handle);
+    }
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (!handle._rwTarget) return;
+      e.preventDefault();
+      e.stopPropagation();
+      drag = { x: e.clientX, y: e.clientY, size: currentSize() };
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+      document.body.classList.add("rw-resizing", "rw-resizing-" + handle._rwAxis);
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const key = handle._rwKey;
+      if (key === "side") applyDrag(drag.size + (e.clientX - drag.x));
+      else if (key === "dock") applyDrag(drag.size - (e.clientX - drag.x));
+      else applyDrag(drag.size - (e.clientY - drag.y));
+    });
+
+    function finish(e) {
+      if (!drag) return;
+      drag = null;
+      document.body.classList.remove("rw-resizing", "rw-resizing-x", "rw-resizing-y");
+      savePanelSizes();
+      try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+      const w = handle._rwWindow;
+      if (w) {
+        // The editor textarea is sized from its container; re-measure it after
+        // the sidebar/terminal changed, otherwise the gutter can lag behind.
+        w.domWidgets.forEach((el) => {
+          if (el._syncEditorSize) el._syncEditorSize();
+          if (el._syncScroll) el._syncScroll();
+        });
+        applyLayout(w);
+      }
+    }
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+
+    // Double-click a divider to restore its default size.
+    handle.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      const key = handle._rwKey;
+      panelSizes[key] = LAYOUT_DEFAULTS[key];
+      savePanelSizes();
+      applyLayout(handle._rwWindow);
+    });
+  }
+
+  function ensureSplitter(w, container, key, axis, edge, panes) {
+    const target = splitterTarget(key, panes);
+    let handle = Array.from(container.children).find((c) => c._rwHandle && c._rwKey === key);
+    if (!handle) {
+      handle = document.createElement("div");
+      handle.className = "rw-splitter rw-splitter-" + axis;
+      handle._rwHandle = true;
+      handle._rwKey = key;
+      handle.dataset.key = key;
+      container.appendChild(handle);
+      bindSplitter(handle);
+    }
+    handle._rwWindow = w;
+    handle._rwContainer = container;
+    handle._rwTarget = target;
+    handle._rwAxis = axis;
+    handle._rwEdge = edge;
+    if (!target) handle.style.display = "none";
+    else placeSplitter(handle);
+    return handle;
+  }
+
+  function applyLayout(w) {
+    const panes = workbenchPanes(w);
+    if (!panes) return;
+    applyPanelSize(panes.side, "side", panes);
+    applyPanelSize(panes.dock, "dock", panes);
+    applyPanelSize(panes.terminal, "terminal", panes);
+    ensureSplitter(w, panes.work, "side", "x", "right", panes);
+    ensureSplitter(w, panes.work, "dock", "x", "left", panes);
+    if (panes.main) ensureSplitter(w, panes.main, "terminal", "y", "top", panes);
   }
 
   function updateWidgets(kv) {
@@ -607,6 +821,9 @@
         w.domWidgets.delete(wid);
       }
     });
+
+    // Wire styles arrive every refresh, so restore the user's panel sizes last.
+    applyLayout(w);
   }
 
   function createWidgetEl(type, w, wid) {
@@ -3060,6 +3277,7 @@
     clearTimeout(desktopResizeTimer);
     desktopResizeTimer = setTimeout(() => {
       renderDesktopIcons();
+      wins.forEach((w) => applyLayout(w));
       document.querySelectorAll(".zed-editor").forEach((ed) => {
         if (ed._syncEditorSize) ed._syncEditorSize();
         if (ed._syncScroll) ed._syncScroll();

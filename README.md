@@ -507,6 +507,10 @@ command palette-а (`OPEN app=ide`).
 Layout-ът е изцяло сървърен. `rio-ui` добавя `Scene`, `Box` и `Split` — nested дърво,
 което `Scene.describeAll()` сериализира в същия един-ред-на-widget wire формат, плюс
 `parent=` и `grow=`. Клиентът само строи flex DOM контейнери; не решава IDE layout.
+Изключение са размерите на панелите: gutter-ите между sidebar/dock/terminal се
+дърпат в браузъра, записват се в `localStorage` (`rio.layout`) и се прилагат след
+всеки сървърен repaint, за да не ги нулира `describeWidgets()`. Double-click на
+gutter връща default размера (280 / 380 / 190 px).
 Всеки панел е reusable `View` (`EditorView`, `GitView`, `SearchView`, `ChatView`,
 `DebuggerView`, `AgentsView`) с `View.Host` за `repaint`/`toast`/`openFile`, така че
 същият view работи и в самостоятелен прозорец, и в dock-а на `IdeApp`.
