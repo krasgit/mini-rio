@@ -4,6 +4,7 @@ import rio.ui.ActionList;
 import rio.ui.Box;
 import rio.ui.Button;
 import rio.ui.Label;
+import rio.ui.Tabs;
 import rio.ui.TextBlock;
 import rio.ui.TextField;
 
@@ -108,11 +109,20 @@ public class DebuggerView implements View {
     private ActionList breakpointList;
     private ActionList watchList;
     private TextBlock consoleBlock;
+    private Box localsPane;
+    private Box watchPane;
+    private Box breakpointPane;
+    private Box threadsPane;
+    private Box stackPane;
+    private Box editRow;
+    private Box launchEditPane;
+    private Tabs tabStrip;
+    private volatile int activeTab = 0;
+    private volatile boolean launchEditing = false;
     private TextField conditionField;
     private TextField logField;
     private TextField watchField;
     private TextField stdinField;
-    private TextField gdbField;
     private TextField editValueField;
     private TextField argsField;
     private TextField envField;
@@ -220,11 +230,6 @@ public class DebuggerView implements View {
         row2.add(stepBtn, 1);
         row2.add(nextBtn, 1);
         row2.add(stepOutBtn, 1);
-        row2.add(clearBtn, 1);
-
-        Box row3 = new Box("row", 6);
-        row3.add(catchThrowBtn, 1);
-        row3.add(catchSignalBtn, 1);
 
         localsList = new ActionList(0, 0, 70, 7);
         localsList.style("width", "100%").style("height", "auto").style("min-height", "0");
@@ -270,7 +275,6 @@ public class DebuggerView implements View {
         logField = new TextField(0, 0, 30);
         watchField = new TextField(0, 0, 30);
         stdinField = new TextField(0, 0, 30);
-        gdbField = new TextField(0, 0, 30);
         editValueField = new TextField(0, 0, 30);
         argsField = new TextField(0, 0, 30);
         envField = new TextField(0, 0, 30);
@@ -305,6 +309,10 @@ public class DebuggerView implements View {
         bpEdit2.add(logField, 2);
         bpEdit2.add(new Label(0, 0, "hint: logpoints print and continue"), 0);
 
+        Box catchRow = new Box("row", 6);
+        catchRow.add(catchThrowBtn, 0);
+        catchRow.add(catchSignalBtn, 0);
+
         Box watchRow = new Box("row", 6);
         watchRow.add(new Label(0, 0, "evaluate:"), 0);
         watchRow.add(watchField, 2);
@@ -312,16 +320,15 @@ public class DebuggerView implements View {
         watchRow.add(new Button(0, 0, "Watch", this::addWatch), 0);
         watchRow.add(new Button(0, 0, "Clear", this::clearWatches), 0);
 
-        Box stdinRow = new Box("row", 6);
-        stdinRow.add(new Label(0, 0, "stdin:"), 0);
-        stdinRow.add(stdinField, 2);
-        stdinRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
-
-        Box gdbRow = new Box("row", 6);
-        gdbRow.add(new Label(0, 0, "gdb:"), 0);
-        gdbRow.add(gdbField, 2);
-        gdbRow.add(new Button(0, 0, "Run", this::sendGdbCommand), 0);
-        gdbRow.add(new Label(0, 0, "CLI, or MI with a leading -"), 0);
+        // One I/O row: stdin and gdb share the field, so the panel keeps a single
+        // line for input. Send feeds the inferior; Run interprets the line as gdb.
+        Box ioRow = new Box("row", 6);
+        ioRow.add(new Label(0, 0, "stdin:"), 0);
+        ioRow.add(new Label(0, 0, "gdb:"), 0);
+        ioRow.add(stdinField, 2);
+        ioRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
+        ioRow.add(new Button(0, 0, "Run", this::sendGdbCommand), 0);
+        ioRow.add(new Label(0, 0, "CLI, or MI with a leading -"), 0);
 
         applySettingsBtn = new Button(0, 0, "Apply", this::applyProgramSettings);
         Box argsRow = new Box("row", 6);
@@ -338,42 +345,86 @@ public class DebuggerView implements View {
         cwdRow.add(applySettingsBtn, 0);
 
         editSetBtn = new Button(0, 0, "Set", this::applyValueEdit);
-        Box editRow = new Box("row", 6);
+        editRow = new Box("row", 6);
         editRow.add(editLabel, 0);
         editRow.add(editValueField, 2);
         editRow.add(editSetBtn, 0);
+
+        localsPane = new Box("column", 6);
+        localsPane.add(localsList, 1);
+        localsPane.add(editRow, 0);
+
+        watchPane = new Box("column", 6);
+        watchPane.add(watchRow, 0);
+        watchPane.add(watchList, 1);
+        watchPane.add(watchResult, 0);
+
+        breakpointPane = new Box("column", 6);
+        breakpointPane.add(breakpointList, 1);
+        breakpointPane.add(bpInfoLabel, 0);
+        breakpointPane.add(bpEdit, 0);
+        breakpointPane.add(bpEdit2, 0);
+        breakpointPane.add(catchRow, 0);
+
+        threadsPane = new Box("column", 6);
+        threadsPane.add(threadInfoLabel, 0);
+        threadsPane.add(threadList, 1);
+
+        stackPane = new Box("column", 6);
+        stackPane.add(stackList, 1);
+
+        tabStrip = new Tabs(0, 0,
+                List.of("Locals", "Watch", "Breakpoints", "Threads", "Stack"),
+                activeTab, idx -> {
+                    activeTab = idx;
+                    refreshWidgets();
+                    if (host != null) host.repaint();
+                });
+        tabStrip.style("width", "100%");
+
+        Box tabHost = new Box("column", 6);
+        // Preorder follows the old panel order (breakpoints, watch, locals), so
+        // input indexes used by older clients stay stable; only one pane is shown.
+        tabHost.add(breakpointPane, 1);
+        tabHost.add(watchPane, 1);
+        tabHost.add(localsPane, 1);
+        tabHost.add(threadsPane, 1);
+        tabHost.add(stackPane, 1);
+
+        Box launchSummaryRow = new Box("row", 6);
+        launchSummaryRow.add(programInfoLabel, 2);
+        launchSummaryRow.add(new Button(0, 0, "Edit", this::toggleLaunchEdit), 0);
+
+        launchEditPane = new Box("column", 6);
+        launchEditPane.add(argsRow, 0);
+        launchEditPane.add(envRow, 0);
+        launchEditPane.add(cwdRow, 0);
+
+        Box consoleRow = new Box("row", 6);
+        consoleRow.add(new Label(0, 0, "console:"), 0);
+        consoleRow.add(consoleFilterField, 2);
+        consoleRow.add(new Label(0, 0, "filter (substring)"), 0);
+        consoleRow.add(clearBtn, 0);
+
+        // Preorder decides wire ids and DOM order (stdin stays the fifth input);
+        // CSS order puts the launch editor back under its summary row.
+        launchSummaryRow.style("order", "1");
+        launchEditPane.style("order", "2");
+        tabStrip.style("order", "3");
+        tabHost.style("order", "4");
+        ioRow.style("order", "5");
+        consoleRow.style("order", "6");
+        consoleBlock.style("order", "7");
 
         root.add(statusLabel, 0);
         root.add(detailLabel, 0);
         root.add(row1, 0);
         root.add(row2, 0);
-        root.add(row3, 0);
-        root.add(new Label(0, 0, "F5 continue / build  ·  F10 next  ·  F11 into  ·  Shift+F11 out"), 0);
-        root.add(new Label(0, 0, "breakpoints (click to inspect; actions on the right):"), 0);
-        root.add(breakpointList, 2);
-        root.add(bpInfoLabel, 0);
-        root.add(bpEdit, 0);
-        root.add(bpEdit2, 0);
-        root.add(watchRow, 0);
-        root.add(watchList, 1);
-        root.add(watchResult, 0);
-        root.add(threadInfoLabel, 0);
-        root.add(threadList, 1);
-        root.add(new Label(0, 0, "locals & arguments (click to expand):"), 0);
-        root.add(localsList, 3);
-        root.add(editRow, 0);
-        root.add(new Label(0, 0, "call stack (click to select frame):"), 0);
-        root.add(stackList, 2);
-        root.add(stdinRow, 0);
-        root.add(gdbRow, 0);
-        root.add(argsRow, 0);
-        root.add(envRow, 0);
-        root.add(cwdRow, 0);
-        root.add(programInfoLabel, 0);
-        Box consoleRow = new Box("row", 6);
-        consoleRow.add(new Label(0, 0, "console:"), 0);
-        consoleRow.add(consoleFilterField, 2);
-        consoleRow.add(new Label(0, 0, "filter (substring)"), 0);
+        root.add(launchSummaryRow, 0);
+        root.add(tabStrip, 0);
+        root.add(tabHost, 3);
+        root.add(ioRow, 0);
+        root.add(launchEditPane, 0);
         root.add(consoleRow, 0);
         root.add(consoleBlock, 2);
 
@@ -745,7 +796,8 @@ public class DebuggerView implements View {
         VarNode node;
         synchronized (nodeByKey) { node = nodeByKey.get(key); }
         if (node == null) return;
-        setEditTarget(node);
+        if (node.editable()) setEditTarget(node);
+        else clearEditTarget();
         if (node.expandable()) {
             loadRioChildren(node);
             return;
@@ -866,6 +918,15 @@ public class DebuggerView implements View {
             editValueField.setValue(editBaseline);
         }
         if (editSetBtn != null) editSetBtn.setEnabled(node.editable());
+    }
+
+    /** Hide the inline editor and forget the selected row. */
+    private void clearEditTarget() {
+        selectedLocalKey = "";
+        editBaseline = "";
+        if (editLabel != null) editLabel.setText("set value:");
+        if (editValueField != null) editValueField.setValue("");
+        if (editSetBtn != null) editSetBtn.setEnabled(false);
     }
 
     private void applyValueEdit() {
@@ -1014,6 +1075,14 @@ public class DebuggerView implements View {
         if (gdb != null && gdb.alive()) {
             appendConsole("[run] applies on the next Build & Run / Restart\n");
         }
+        launchEditing = false;
+        reloadProgramSettings();
+        pushUpdate();
+    }
+
+    /** Show/hide the args/env/cwd editor behind the one-line launch summary. */
+    private void toggleLaunchEdit() {
+        launchEditing = !launchEditing;
         reloadProgramSettings();
         pushUpdate();
     }
@@ -1526,7 +1595,7 @@ public class DebuggerView implements View {
 
     /** Raw gdb command box: CLI by default, MI when the line starts with '-'. */
     private void sendGdbCommand() {
-        String cmd = gdbField == null ? "" : gdbField.value().trim();
+        String cmd = stdinField == null ? "" : stdinField.value().trim();
         if (cmd.isEmpty()) return;
         GdbMi g = gdb;
         if (g == null || !g.alive()) {
@@ -1534,7 +1603,7 @@ public class DebuggerView implements View {
             pushUpdate();
             return;
         }
-        gdbField.setValue("");
+        stdinField.setValue("");
         appendConsole("[gdb] > " + cmd + "\n");
         final boolean mi = cmd.startsWith("-");
         if (!mi) {
@@ -1719,13 +1788,24 @@ public class DebuggerView implements View {
                 }
                 if (editLabel != null) editLabel.setText("set " + sel.expr + ":");
                 if (editSetBtn != null) editSetBtn.setEnabled(true);
+                if (editRow != null) editRow.style("display", "flex");
             } else {
                 selectedLocalKey = "";
                 editBaseline = "";
                 if (editLabel != null) editLabel.setText("set value:");
                 editValueField.setValue("");
                 if (editSetBtn != null) editSetBtn.setEnabled(false);
+                if (editRow != null) editRow.style("display", "none");
             }
+        }
+        if (localsPane != null) {
+            Box[] panes = {localsPane, watchPane, breakpointPane, threadsPane, stackPane};
+            for (int i = 0; i < panes.length; i++) {
+                panes[i].style("display", i == activeTab ? "flex" : "none");
+            }
+        }
+        if (launchEditPane != null) {
+            launchEditPane.style("display", launchEditing ? "flex" : "none");
         }
         if (stackList != null) {
             stackList.setItems(stackItems());
