@@ -52,6 +52,7 @@ public class DebuggerView implements View {
     private final Runnable structureListener = this::onBreakpointsChanged;
     private final Runnable stateListener = this::pushUpdate;
     private final Runnable settingsListener = this::onProgramSettingsChanged;
+    private final Runnable watchStoreListener = this::onWatchStoreChanged;
 
     private volatile ClassSource classSource;
 
@@ -73,6 +74,7 @@ public class DebuggerView implements View {
 
     private final List<String> watches = new ArrayList<>();
     private final Map<String, String> watchValues = new HashMap<>();
+    private final Map<String, String> watchClass = new HashMap<>();
 
     /** Just-My-Code: while > 0, a step-into stop in a runtime frame is finished back to Java code. */
     private volatile boolean steppingInto = false;
@@ -163,6 +165,7 @@ public class DebuggerView implements View {
         synchronized (console) { console.setLength(0); }
         clearInline();
         reloadProgramSettings();
+        reloadWatches();
         pushLine("", -1);
         pushUpdate();
     }
@@ -248,7 +251,11 @@ public class DebuggerView implements View {
             if ("remove".equals(op)) {
                 synchronized (watches) { watches.remove(expr); }
                 watchValues.remove(expr);
+                watchClass.remove(expr);
+                WatchStore.INSTANCE.remove(projectDir, mainClass, expr);
                 pushUpdate();
+            } else if ("src".equals(op)) {
+                openClassSource(watchClass.getOrDefault(expr, ""));
             }
         });
 
@@ -289,6 +296,7 @@ public class DebuggerView implements View {
         watchRow.add(watchField, 2);
         watchRow.add(new Button(0, 0, "Evaluate", this::evaluateWatch), 0);
         watchRow.add(new Button(0, 0, "Watch", this::addWatch), 0);
+        watchRow.add(new Button(0, 0, "Clear", this::clearWatches), 0);
 
         Box stdinRow = new Box("row", 6);
         stdinRow.add(new Label(0, 0, "stdin:"), 0);
@@ -347,7 +355,9 @@ public class DebuggerView implements View {
         store.addListener(structureListener);
         store.addStateListener(stateListener);
         DebugSettingsStore.INSTANCE.addListener(settingsListener);
+        WatchStore.INSTANCE.addListener(watchStoreListener);
         reloadProgramSettings();
+        reloadWatches();
         refreshWidgets();
     }
 
@@ -361,6 +371,7 @@ public class DebuggerView implements View {
         store.removeListener(structureListener);
         store.removeStateListener(stateListener);
         DebugSettingsStore.INSTANCE.removeListener(settingsListener);
+        WatchStore.INSTANCE.removeListener(watchStoreListener);
         stopGdb();
     }
 
@@ -428,6 +439,7 @@ public class DebuggerView implements View {
                 @Override public void onStopped(GdbMi.Stop s) { handleStop(s); }
                 @Override public void onRunning() {
                     status = "running"; stopLoc = ""; stopDetail = elapsedText();
+                    invalidateWatchValues();
                     pushLine("", -1); clearInline(); pushUpdate();
                 }
                 @Override public void onExited(String detail) {
@@ -435,6 +447,7 @@ public class DebuggerView implements View {
                     status = "exited (" + detail + ")"; stopLoc = ""; stopDetail = "";
                     stopFile = ""; stopLine = -1;
                     frames = new ArrayList<>(); rootNodes = new ArrayList<>(); threads = new ArrayList<>();
+                    invalidateWatchValues();
                     pushLine("", -1); clearInline(); appendConsole("[gdb] " + detail + "\n"); pushUpdate();
                 }
                 @Override public void onConsole(String text) { appendConsole(text); pushUpdate(); }
@@ -563,6 +576,7 @@ public class DebuggerView implements View {
         stopDetail = stopDetail(s);
         stopFile = s.fullname.isEmpty() ? s.file : s.fullname;
         stopLine = s.line;
+        invalidateWatchValues();
         appendConsole("[stopped] " + s.reason + " at " + stopLoc
                 + (stopDetail.isEmpty() ? "" : "  (" + stopDetail + ")") + "\n");
         pushLine(stopFile, s.line);
@@ -811,6 +825,8 @@ public class DebuggerView implements View {
             openClassSource(node.className);
         } else if ("edit".equals(op)) {
             setEditTarget(node);
+        } else if ("watch".equals(op)) {
+            addWatchExpr(node.expr);
         }
     }
 
@@ -1236,36 +1252,93 @@ public class DebuggerView implements View {
     private void evaluateWatch() {
         String expr = watchField == null ? "" : watchField.value().trim();
         if (expr.isEmpty()) return;
+        evaluateExprAsync(expr);
+    }
+
+    private void evaluateExprAsync(String expr) {
         GdbMi g = gdb;
         if (g == null || !g.alive() || !isStopped()) {
             watchResult.setText("not stopped");
             return;
         }
         runAsync(() -> {
-            GdbMi.Reply r = g.dataEvaluate(expr);
-            String out = r.ok ? displayValue(g, orEmpty(r.map.str("value"))) : r.msg();
-            watchValues.put(expr, out);
+            String out = evaluateWatchValue(g, expr);
             watchResult.setText(expr + " = " + out);
             appendConsole("[eval] " + expr + " = " + out + "\n");
             pushUpdate();
         });
     }
 
+    /** Evaluate one watch expression and remember its rendered value and class. */
+    private String evaluateWatchValue(GdbMi g, String expr) {
+        GdbMi.Reply r = g.dataEvaluate(expr);
+        if (r == null || !r.ok) {
+            String msg = r == null ? "gdb unavailable" : orEmpty(r.msg());
+            watchValues.put(expr, msg);
+            watchClass.remove(expr);
+            return msg;
+        }
+        String raw = orEmpty(r.map.str("value"));
+        String rendered = displayValue(g, raw);
+        watchValues.put(expr, rendered);
+        String cls = "";
+        if (GdbMi.pointerValue(raw)) {
+            GdbMi.RioInfo info = g.rioInfo(raw);
+            if (info != null) cls = info.className;
+        }
+        if (cls.isEmpty()) watchClass.remove(expr);
+        else watchClass.put(expr, cls);
+        return rendered;
+    }
+
     private void addWatch() {
         String expr = watchField == null ? "" : watchField.value().trim();
         if (expr.isEmpty()) return;
-        synchronized (watches) { if (!watches.contains(expr)) watches.add(expr); }
-        evaluateWatch();
+        addWatchExpr(expr);
+    }
+
+    private void addWatchExpr(String expr) {
+        String e = expr == null ? "" : expr.trim();
+        if (e.isEmpty()) return;
+        synchronized (watches) { if (!watches.contains(e)) watches.add(e); }
+        WatchStore.INSTANCE.add(projectDir, mainClass, e);
+        evaluateExprAsync(e);
         pushUpdate();
+    }
+
+    private void clearWatches() {
+        synchronized (watches) { watches.clear(); }
+        watchValues.clear();
+        watchClass.clear();
+        WatchStore.INSTANCE.clear(projectDir, mainClass);
+        if (watchResult != null) watchResult.setText("");
+        pushUpdate();
+    }
+
+    private void onWatchStoreChanged() {
+        reloadWatches();
+        pushUpdate();
+    }
+
+    /** Replace the in-memory list with the persisted one for this project. */
+    private void reloadWatches() {
+        List<String> saved = WatchStore.INSTANCE.list(projectDir, mainClass);
+        synchronized (watches) {
+            watches.clear();
+            watches.addAll(saved);
+        }
+    }
+
+    /** Watches belong to the stopped frame; drop rendered values when it moves. */
+    private void invalidateWatchValues() {
+        watchValues.clear();
+        watchClass.clear();
     }
 
     private void evaluateWatches(GdbMi g) {
         List<String> copy;
         synchronized (watches) { copy = new ArrayList<>(watches); }
-        for (String expr : copy) {
-            GdbMi.Reply r = g.dataEvaluate(expr);
-            watchValues.put(expr, r.ok ? displayValue(g, orEmpty(r.map.str("value"))) : r.msg());
-        }
+        for (String expr : copy) evaluateWatchValue(g, expr);
     }
 
     // --------------------------------------------------------------- breakpoint panel
@@ -1613,8 +1686,12 @@ public class DebuggerView implements View {
             synchronized (watches) {
                 for (String expr : watches) {
                     String value = watchValues.getOrDefault(expr, "?");
-                    items.add(new ActionList.Item(expr, expr + " = " + value, "", "",
-                            java.util.Collections.singletonList(ActionList.Item.action("x", "remove", ""))));
+                    List<String[]> actions = new ArrayList<>();
+                    if (!watchClass.getOrDefault(expr, "").isEmpty()) {
+                        actions.add(ActionList.Item.action("src", "src", ""));
+                    }
+                    actions.add(ActionList.Item.action("x", "remove", ""));
+                    items.add(new ActionList.Item(expr, expr + " = " + value, "", "", actions));
                 }
             }
             watchList.setItems(items);
@@ -1664,6 +1741,7 @@ public class DebuggerView implements View {
         List<String[]> actions = new ArrayList<>();
         if (n.editable()) actions.add(ActionList.Item.action("edit", "edit", ""));
         if (!n.className.isEmpty()) actions.add(ActionList.Item.action("src", "src", ""));
+        if (n.depth == 0 && !n.expr.isEmpty()) actions.add(ActionList.Item.action("watch", "watch", ""));
         items.add(new ActionList.Item(n.key, label.toString(), "", "", actions));
         if (n.expanded) {
             if (n.children.isEmpty()) {

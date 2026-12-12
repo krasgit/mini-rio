@@ -48,6 +48,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         LayoutStore.INSTANCE.init(workspaceRoot);
         BreakpointStore.INSTANCE.init(workspaceRoot);
         DebugSettingsStore.INSTANCE.init(workspaceRoot);
+        WatchStore.INSTANCE.init(workspaceRoot);
         wm.addListener(this);
     }
 
