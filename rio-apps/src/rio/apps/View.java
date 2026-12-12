@@ -39,5 +39,11 @@ public interface View {
         default void toast(String text, String kind) {}
 
         default void openFile(Vfs.Node file, int line) {}
+
+        /** Reveal a source location (absolute or workspace-relative) without changing debug state. */
+        default void revealFile(String path, int line) {}
+
+        /** Show inline debugger values for one source line ("" clears them). */
+        default void setInlineValues(String path, int line, String text) {}
     }
 }

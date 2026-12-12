@@ -46,6 +46,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         this.clientId = clientId == null ? "" : clientId;
         Collab.INSTANCE.init(workspaceRoot);
         LayoutStore.INSTANCE.init(workspaceRoot);
+        BreakpointStore.INSTANCE.init(workspaceRoot);
         wm.addListener(this);
     }
 
@@ -590,9 +591,10 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
             });
             dbg.setBreakpoints(editor.allBreakpoints(ewin));
             final Window ewin2 = editorWin;
+            editor.onRunToCursor(ewin2, line -> dbg.runToCursor(editor.getBoundPath(ewin2), line));
             dbg.setLineListener(new DebuggerApp.LineListener() {
                 @Override public void onDebugLine(String file, int line) {
-                    editor.setDebugLine(ewin2, editor.getBoundPath(ewin2), line);
+                    editor.setDebugLine(ewin2, file, line);
                     sendWidgets(ewin2);
                 }
             });

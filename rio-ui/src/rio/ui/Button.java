@@ -7,14 +7,16 @@ import rio.core.Wire;
 public class Button extends AbstractWidget {
 
     private final int row, col;
-    private final String label;
+    private String label;
     private final Runnable onClick;
     private String confirmMessage = "";
+    private String hotkey = "";
+    private boolean enabled = true;
 
     public Button(int row, int col, String label, Runnable onClick) {
         this.row = row;
         this.col = col;
-        this.label = label;
+        this.label = label == null ? "" : label;
         this.onClick = onClick;
     }
 
@@ -23,6 +25,31 @@ public class Button extends AbstractWidget {
         this.confirmMessage = message == null ? "" : message;
         return this;
     }
+
+    /**
+     * A keyboard shortcut that clicks this button, e.g. "F5", "Shift+F11",
+     * "Ctrl+Shift+F5". The client matches it against the focused/visible window.
+     */
+    public Button hotkey(String combo) {
+        this.hotkey = combo == null ? "" : combo;
+        return this;
+    }
+
+    public String hotkey() { return hotkey; }
+
+    public Button setLabel(String text) {
+        this.label = text == null ? "" : text;
+        return this;
+    }
+
+    public String label() { return label; }
+
+    public Button setEnabled(boolean on) {
+        this.enabled = on;
+        return this;
+    }
+
+    public boolean isEnabled() { return enabled; }
 
     @Override public int row() { return row; }
     @Override public int col() { return col; }
@@ -36,7 +63,7 @@ public class Button extends AbstractWidget {
     @Override
     public boolean click(int r, int c) {
         if (r != row || c < col || c >= col + width()) return false;
-        if (onClick != null) onClick.run();
+        if (enabled && onClick != null) onClick.run();
         return true;
     }
 
@@ -45,11 +72,13 @@ public class Button extends AbstractWidget {
         return "button id=" + id + " row=" + row + " col=" + col + " w=" + width()
                 + " label=" + Wire.encode(label)
                 + " confirm=" + Wire.encode(confirmMessage)
+                + " hotkey=" + Wire.encode(hotkey)
+                + " disabled=" + (enabled ? "0" : "1")
                 + " style=" + encodeStyles();
     }
 
     @Override
     public void onAction(String op, String value) {
-        if ("click".equals(op) && onClick != null) onClick.run();
+        if ("click".equals(op) && enabled && onClick != null) onClick.run();
     }
 }

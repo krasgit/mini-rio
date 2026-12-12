@@ -5,25 +5,41 @@ import rio.ui.Box;
 import rio.ui.Button;
 import rio.ui.Label;
 import rio.ui.TextBlock;
+import rio.ui.TextField;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Reusable gdb-backed debugger panel. {@link DebuggerApp} hosts one of these
  * per window; IdeApp can embed the same view in its workbench.
+ *
+ * <p>Breakpoints live in {@link BreakpointStore}, shared with every editor,
+ * so points set before the debugger opens (or in another file) still apply.
+ *
+ * <p>Inspection data (frames, locals, threads, watches) is refreshed by a
+ * background thread after every stop. GdbMi requests must never run on gdb's
+ * reader thread, which is why {@link #handleStop} only records state and
+ * schedules {@link #refreshInspect()}.
  */
 public class DebuggerView implements View {
+
+    private static final int MAX_USER_FRAME_SKIPS = 20;
 
     private final DebuggerApp.Toolchain tc;
     private Path projectDir;
@@ -32,21 +48,70 @@ public class DebuggerView implements View {
     private DebuggerApp.LineListener lineListener;
     private Host host;
 
-    private final Map<String, Set<Integer>> breakpoints = new java.util.HashMap<>();
+    private final BreakpointStore store = BreakpointStore.INSTANCE;
+    private final Runnable structureListener = this::onBreakpointsChanged;
+    private final Runnable stateListener = this::pushUpdate;
 
     private GdbMi gdb;
+    private volatile String binaryPath = "";
     private volatile String status = "idle";
     private volatile String stopLoc = "";
+    private volatile String stopDetail = "";
+    private volatile String stopFile = "";
+    private volatile int stopLine = -1;
+    private volatile int selectedFrame = 0;
+    private volatile long startedAt = 0;
+
+    /** Live inspection model; replaced wholesale on every refresh. */
+    private volatile List<GdbMi.Frame> frames = new ArrayList<>();
+    private volatile List<VarNode> rootNodes = new ArrayList<>();
+    private volatile List<GdbMi.ThreadInfo> threads = new ArrayList<>();
+    private final Map<String, VarNode> nodeByKey = new HashMap<>();
+
+    private final List<String> watches = new ArrayList<>();
+    private final Map<String, String> watchValues = new HashMap<>();
+
     /** Just-My-Code: while > 0, a step-into stop in a runtime frame is finished back to Java code. */
     private volatile boolean steppingInto = false;
     private volatile int userFrameBudget = 0;
-    private static final int MAX_USER_FRAME_SKIPS = 20;
+
     private final StringBuilder console = new StringBuilder();
+    private final Object bpLock = new Object();
+    private final AtomicBoolean applyingBreakpoints = new AtomicBoolean(false);
+    private final Map<Integer, BreakpointStore.Breakpoint> gdbNumbers = new HashMap<>();
+
+    private volatile String selectedBpKey = "";
+    private volatile boolean catchThrow = false;
+    private volatile boolean catchSigsegv = false;
+    private volatile int catchThrowNumber = -1;
+
+    private volatile OutputStream stdinStream;
+    private volatile String stdinFifo = "";
 
     private Label statusLabel;
-    private TextBlock localsBlock;
+    private Label detailLabel;
+    private Label watchResult;
+    private Label bpInfoLabel;
+    private Label threadInfoLabel;
+    private ActionList localsList;
     private ActionList stackList;
+    private ActionList threadList;
+    private ActionList breakpointList;
+    private ActionList watchList;
     private TextBlock consoleBlock;
+    private TextField conditionField;
+    private TextField logField;
+    private TextField watchField;
+    private TextField stdinField;
+    private Button runBtn;
+    private Button stepBtn;
+    private Button nextBtn;
+    private Button stepOutBtn;
+    private Button pauseBtn;
+    private Button stopBtn;
+    private Button restartBtn;
+    private Button catchThrowBtn;
+    private Button catchSignalBtn;
 
     public DebuggerView(DebuggerApp.Toolchain tc, Path projectDir, String mainClass) {
         this.tc = tc;
@@ -62,27 +127,29 @@ public class DebuggerView implements View {
         String main = mainClass == null || mainClass.isEmpty() ? this.mainClass : mainClass;
         if (dir == null || main == null) return;
         if (dir.equals(this.projectDir) && main.equals(this.mainClass)) return;
-        if (gdb != null) { gdb.quit(); gdb = null; }
+        stopGdb();
         this.projectDir = dir;
         this.mainClass = main;
+        this.binaryPath = "";
         steppingInto = false;
         userFrameBudget = 0;
         status = "idle";
         stopLoc = "";
+        stopDetail = "";
+        stopFile = "";
+        stopLine = -1;
+        frames = new ArrayList<>();
+        rootNodes = new ArrayList<>();
+        threads = new ArrayList<>();
         synchronized (console) { console.setLength(0); }
+        clearInline();
         pushLine("", -1);
         pushUpdate();
     }
 
-    /** Replace the breakpoint set (source-file simple name -> 1-based lines) and push to gdb if running. */
+    /** Compatibility: older call sites push a (path -> lines) map. Merge into the shared store. */
     public void setBreakpoints(Map<String, Set<Integer>> bps) {
-        breakpoints.clear();
-        for (Map.Entry<String, Set<Integer>> e : bps.entrySet()) {
-            HashSet<Integer> copy = new HashSet<Integer>();
-            copy.addAll(e.getValue());
-            breakpoints.put(simpleName(e.getKey()), copy);
-        }
-        if (gdb != null && gdb.alive()) applyBreakpoints();
+        store.mergeLegacy(bps);
     }
 
     @Override public String id() { return "debug"; }
@@ -98,47 +165,135 @@ public class DebuggerView implements View {
         root.style("padding", "8px");
 
         statusLabel = new Label(0, 0, "debugger: idle");
+        detailLabel = new Label(0, 0, "");
 
-        Button run = new Button(0, 0, "Build & Run", () -> {
-            new Thread(new Runnable() { @Override public void run() { buildAndRun(); } }).start();
-        });
-        Button cont = new Button(0, 0, "Continue", this::doContinue);
-        Button step = new Button(0, 0, "Step Into", this::doStep);
-        Button next = new Button(0, 0, "Next", this::doNext);
-        Button stepOut = new Button(0, 0, "Step Out", this::doStepOut);
-        Button stop = new Button(0, 0, "Stop", this::doStop);
+        runBtn = new Button(0, 0, "Build & Run", () -> {
+            if (isStopped()) doContinue();
+            else runAsync(this::buildAndRun);
+        }).hotkey("F5");
+
+        pauseBtn = new Button(0, 0, "Pause", this::doPause).hotkey("Ctrl+Shift+F8");
+        stopBtn = new Button(0, 0, "Stop", this::doStop).hotkey("Shift+F5");
+        restartBtn = new Button(0, 0, "Restart", this::doRestart).hotkey("Ctrl+Shift+F5");
+
+        stepBtn = new Button(0, 0, "Step Into", this::doStep).hotkey("F11");
+        nextBtn = new Button(0, 0, "Next", this::doNext).hotkey("F10");
+        stepOutBtn = new Button(0, 0, "Step Out", this::doStepOut).hotkey("Shift+F11");
+        Button clearBtn = new Button(0, 0, "Clear", this::clearConsole);
+
+        catchThrowBtn = new Button(0, 0, "Catch throw", this::toggleCatchThrow);
+        catchSignalBtn = new Button(0, 0, "Catch SIGSEGV", this::toggleCatchSignal);
 
         Box row1 = new Box("row", 6);
-        row1.add(run, 1);
-        row1.add(cont, 1);
-        row1.add(step, 1);
+        row1.add(runBtn, 1);
+        row1.add(pauseBtn, 1);
+        row1.add(stopBtn, 1);
+        row1.add(restartBtn, 1);
 
         Box row2 = new Box("row", 6);
-        row2.add(next, 1);
-        row2.add(stepOut, 1);
-        row2.add(stop, 1);
+        row2.add(stepBtn, 1);
+        row2.add(nextBtn, 1);
+        row2.add(stepOutBtn, 1);
+        row2.add(clearBtn, 1);
 
-        localsBlock = new TextBlock(0, 0, 60, 8, "");
-        localsBlock.style("width", "100%").style("height", "auto").style("min-height", "0");
+        Box row3 = new Box("row", 6);
+        row3.add(catchThrowBtn, 1);
+        row3.add(catchSignalBtn, 1);
 
-        stackList = new ActionList(0, 0, 60, 6);
+        localsList = new ActionList(0, 0, 70, 7);
+        localsList.style("width", "100%").style("height", "auto").style("min-height", "0");
+        localsList.onSelect(this::onLocalSelected);
+
+        stackList = new ActionList(0, 0, 70, 5);
         stackList.style("width", "100%").style("height", "auto").style("min-height", "0");
+        stackList.onSelect(value -> {
+            try { selectFrame(Integer.parseInt(value.trim())); } catch (NumberFormatException ignored) { }
+        });
+
+        threadList = new ActionList(0, 0, 70, 3);
+        threadList.style("width", "100%").style("height", "auto").style("min-height", "0");
+        threadList.onSelect(value -> {
+            try { selectThread(Integer.parseInt(value.trim())); } catch (NumberFormatException ignored) { }
+        });
+
+        breakpointList = new ActionList(0, 0, 70, 5);
+        breakpointList.style("width", "100%").style("height", "auto").style("min-height", "0");
+        breakpointList.onSelect(this::onBreakpointSelected);
+        breakpointList.onItemAction(this::onBreakpointAction);
+
+        watchList = new ActionList(0, 0, 70, 3);
+        watchList.style("width", "100%").style("height", "auto").style("min-height", "0");
+        watchList.onItemAction((expr, op) -> {
+            if ("remove".equals(op)) {
+                synchronized (watches) { watches.remove(expr); }
+                watchValues.remove(expr);
+                pushUpdate();
+            }
+        });
 
         consoleBlock = new TextBlock(0, 0, 70, 10, "");
+        consoleBlock.kind("console");
         consoleBlock.style("width", "100%").style("height", "auto").style("min-height", "0");
 
+        conditionField = new TextField(0, 0, 30);
+        logField = new TextField(0, 0, 30);
+        watchField = new TextField(0, 0, 30);
+        stdinField = new TextField(0, 0, 30);
+
+        watchResult = new Label(0, 0, "");
+        bpInfoLabel = new Label(0, 0, "");
+        threadInfoLabel = new Label(0, 0, "");
+
+        Box bpEdit = new Box("row", 6);
+        bpEdit.add(new Label(0, 0, "condition:"), 0);
+        bpEdit.add(conditionField, 2);
+        bpEdit.add(new Button(0, 0, "Set condition", this::applyCondition), 0);
+        bpEdit.add(new Button(0, 0, "Set logpoint", this::applyLogMessage), 0);
+        bpEdit.add(new Button(0, 0, "Toggle", this::toggleSelectedBreakpoint), 0);
+        bpEdit.add(new Button(0, 0, "Remove", this::removeSelectedBreakpoint), 0);
+
+        Box bpEdit2 = new Box("row", 6);
+        bpEdit2.add(new Label(0, 0, "log:"), 0);
+        bpEdit2.add(logField, 2);
+        bpEdit2.add(new Label(0, 0, "hint: logpoints print and continue"), 0);
+
+        Box watchRow = new Box("row", 6);
+        watchRow.add(new Label(0, 0, "evaluate:"), 0);
+        watchRow.add(watchField, 2);
+        watchRow.add(new Button(0, 0, "Evaluate", this::evaluateWatch), 0);
+        watchRow.add(new Button(0, 0, "Watch", this::addWatch), 0);
+
+        Box stdinRow = new Box("row", 6);
+        stdinRow.add(new Label(0, 0, "stdin:"), 0);
+        stdinRow.add(stdinField, 2);
+        stdinRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
+
         root.add(statusLabel, 0);
+        root.add(detailLabel, 0);
         root.add(row1, 0);
         root.add(row2, 0);
-        root.add(new Label(0, 0, "Next: next line  |  Step Into: enter call"), 0);
-        root.add(new Label(0, 0, "Step Out: finish method  |  Continue: next breakpoint"), 0);
-        root.add(new Label(0, 0, "locals:"), 0);
-        root.add(localsBlock, 3);
-        root.add(new Label(0, 0, "call stack:"), 0);
+        root.add(row3, 0);
+        root.add(new Label(0, 0, "F5 continue / build  ·  F10 next  ·  F11 into  ·  Shift+F11 out"), 0);
+        root.add(new Label(0, 0, "breakpoints (click to inspect; actions on the right):"), 0);
+        root.add(breakpointList, 2);
+        root.add(bpInfoLabel, 0);
+        root.add(bpEdit, 0);
+        root.add(bpEdit2, 0);
+        root.add(watchRow, 0);
+        root.add(watchList, 1);
+        root.add(watchResult, 0);
+        root.add(threadInfoLabel, 0);
+        root.add(threadList, 1);
+        root.add(new Label(0, 0, "locals & arguments (click to expand):"), 0);
+        root.add(localsList, 3);
+        root.add(new Label(0, 0, "call stack (click to select frame):"), 0);
         root.add(stackList, 2);
+        root.add(stdinRow, 0);
         root.add(new Label(0, 0, "console:"), 0);
         root.add(consoleBlock, 2);
 
+        store.addListener(structureListener);
+        store.addStateListener(stateListener);
         refreshWidgets();
     }
 
@@ -149,13 +304,18 @@ public class DebuggerView implements View {
 
     @Override
     public void unmount() {
-        if (gdb != null) {
-            gdb.quit();
-            gdb = null;
-        }
+        store.removeListener(structureListener);
+        store.removeStateListener(stateListener);
+        stopGdb();
     }
 
     // --------------------------------------------------------------- controls
+
+    private void runAsync(Runnable r) {
+        Thread t = new Thread(r, "rio-debug-action");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private void buildAndRun() {
         appendConsole("[build] compiling " + mainClass + " ...\n");
@@ -179,12 +339,13 @@ public class DebuggerView implements View {
             pushUpdate();
             return;
         }
+        binaryPath = binary;
         appendConsole("[build] ok: " + binary + "\n[gdb] launching ...\n");
         startGdb(binary);
     }
 
     private void startGdb(String binary) {
-        if (gdb != null) gdb.quit();
+        stopGdb();
         String problem = toolchainProblemForDebug();
         if (problem != null) {
             status = "gdb launch failed";
@@ -193,6 +354,7 @@ public class DebuggerView implements View {
             pushUpdate();
             return;
         }
+        String fifo = createStdinFifo();
         try {
             List<String> cmd = new ArrayList<>();
             cmd.add(tc.gdb);
@@ -202,18 +364,28 @@ public class DebuggerView implements View {
             cmd.add(binary);
             gdb = new GdbMi(cmd, new GdbMi.Listener() {
                 @Override public void onStopped(GdbMi.Stop s) { handleStop(s); }
-                @Override public void onRunning() { status = "running"; stopLoc = ""; pushLine("", -1); pushUpdate(); }
+                @Override public void onRunning() {
+                    status = "running"; stopLoc = ""; stopDetail = elapsedText();
+                    pushLine("", -1); clearInline(); pushUpdate();
+                }
                 @Override public void onExited(String detail) {
                     steppingInto = false; userFrameBudget = 0;
-                    status = "exited (" + detail + ")"; stopLoc = "";
-                    pushLine("", -1); appendConsole("[gdb] " + detail + "\n"); pushUpdate();
+                    status = "exited (" + detail + ")"; stopLoc = ""; stopDetail = "";
+                    stopFile = ""; stopLine = -1;
+                    frames = new ArrayList<>(); rootNodes = new ArrayList<>(); threads = new ArrayList<>();
+                    pushLine("", -1); clearInline(); appendConsole("[gdb] " + detail + "\n"); pushUpdate();
                 }
                 @Override public void onConsole(String text) { appendConsole(text); pushUpdate(); }
+                @Override public void onGdbLog(String text) { appendConsole(text); pushUpdate(); }
+                @Override public void onProgramOutput(String text) { appendConsole(text); pushUpdate(); }
                 @Override public void onError(String msg) {
                     steppingInto = false; userFrameBudget = 0;
                     appendConsole("[gdb error] " + msg + "\n"); pushUpdate();
                 }
                 @Override public void onData() { pushUpdate(); }
+                @Override public void onBreakpointChanged(GdbMi.BreakpointInfo info) {
+                    handleBpChanged(info);
+                }
             });
         } catch (IOException e) {
             status = "gdb launch failed";
@@ -222,19 +394,92 @@ public class DebuggerView implements View {
             return;
         }
         gdb.awaitReady(5000);
-        gdb.send("-gdb-set mi-async off");
+        gdb.send("-gdb-set mi-async on");
+        startedAt = System.currentTimeMillis();
         applyBreakpoints();
         status = "starting";
-        gdb.run();
+        if (fifo != null && !fifo.isEmpty()) {
+            stdinFifo = fifo;
+            openStdinWriter(fifo);
+            gdb.runWithStdin(fifo);
+        } else {
+            gdb.run();
+        }
         pushUpdate();
     }
 
-    private void applyBreakpoints() {
-        if (gdb == null) return;
-        gdb.send("-break-delete");
-        for (Map.Entry<String, Set<Integer>> e : breakpoints.entrySet()) {
-            for (int line : e.getValue()) gdb.breakInsert(e.getKey(), line);
+    private void stopGdb() {
+        closeStdin();
+        if (gdb != null) {
+            gdb.quit();
+            gdb = null;
         }
+        synchronized (gdbNumbers) { gdbNumbers.clear(); }
+        store.clearGdbState();
+        frames = new ArrayList<>();
+        rootNodes = new ArrayList<>();
+        threads = new ArrayList<>();
+        catchThrowNumber = -1;
+        catchThrow = false;
+        catchSigsegv = false;
+    }
+
+    private void onBreakpointsChanged() {
+        if (gdb != null && gdb.alive()) {
+            if (applyingBreakpoints.compareAndSet(false, true)) {
+                runAsync(() -> {
+                    try { applyBreakpoints(); }
+                    finally { applyingBreakpoints.set(false); }
+                });
+            }
+        }
+        pushUpdate();
+    }
+
+    /** Delete and re-create every gdb breakpoint from the shared store. Background thread only. */
+    private void applyBreakpoints() {
+        synchronized (bpLock) {
+            GdbMi g = gdb;
+            if (g == null || !g.alive()) return;
+            g.breakDeleteAll();
+            synchronized (gdbNumbers) { gdbNumbers.clear(); }
+            store.clearGdbState();
+            for (BreakpointStore.Breakpoint bp : store.all()) {
+                if (gdb != g) return;
+                GdbMi.Reply r = g.breakInsert(store.diskPath(bp.path), bp.line);
+                GdbMi.BreakpointInfo info = GdbMi.singleBreakpoint(r);
+                if (info == null) {
+                    appendConsole("[gdb] breakpoint " + bp.path + ":" + bp.line
+                            + " not accepted: " + r.msg() + "\n");
+                    continue;
+                }
+                int number = info.number;
+                bp.gdbNumber = number;
+                synchronized (gdbNumbers) { gdbNumbers.put(number, bp); }
+                if (!bp.condition.isEmpty()) g.breakCondition(number, bp.condition);
+                if (!bp.logMessage.isEmpty()) {
+                    g.breakCommands(number, logpointCommand(bp.logMessage), "continue");
+                }
+                if (!bp.enabled) g.breakDisable(number);
+                store.applyGdbState(bp.path, bp.line, number, info.verified, info.hitCount,
+                        info.condition);
+            }
+            pushUpdate();
+        }
+    }
+
+    private static String logpointCommand(String message) {
+        String msg = message.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n");
+        return "printf \"%s\\n\", \"" + msg + "\"";
+    }
+
+    private void handleBpChanged(GdbMi.BreakpointInfo info) {
+        if (info.number <= 0) return;
+        BreakpointStore.Breakpoint bp;
+        synchronized (gdbNumbers) { bp = gdbNumbers.get(info.number); }
+        if (bp == null) return;
+        store.applyGdbState(bp.path, bp.line, info.number, info.verified, info.hitCount, info.condition);
     }
 
     private void handleStop(GdbMi.Stop s) {
@@ -249,12 +494,107 @@ public class DebuggerView implements View {
         }
         steppingInto = false;
         userFrameBudget = 0;
-        status = "stopped: " + s.reason;
+        selectedFrame = 0;
+        status = "stopped";
         stopLoc = describeStop(s);
-        appendConsole("[stopped] " + s.reason + " at " + stopLoc + "\n");
-        pushLine(s.fullname.isEmpty() ? s.file : s.fullname, s.line);
-        if (gdb != null) { gdb.send("-stack-list-variables --simple-values"); gdb.send("-stack-list-frames"); }
+        stopDetail = stopDetail(s);
+        stopFile = s.fullname.isEmpty() ? s.file : s.fullname;
+        stopLine = s.line;
+        appendConsole("[stopped] " + s.reason + " at " + stopLoc
+                + (stopDetail.isEmpty() ? "" : "  (" + stopDetail + ")") + "\n");
+        pushLine(stopFile, s.line);
+        // Requests must not run on gdb's reader thread; schedule the inspection refresh.
+        runAsync(this::refreshInspect);
         pushUpdate();
+    }
+
+    /** Ask gdb for frames, variables, threads and watches. Background thread only. */
+    private void refreshInspect() {
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || !isStopped()) return;
+        int frame = selectedFrame;
+        if (frame != 0) g.selectFrame(frame);
+        List<GdbMi.Frame> fs = g.stack();
+        GdbMi.Reply vr = g.request("-stack-list-variables --all-values", 5000);
+        List<GdbMi.Var> roots = GdbMi.varsOf(vr);
+        List<VarNode> old;
+        synchronized (nodeByKey) {
+            old = new ArrayList<>(rootNodes);
+            nodeByKey.clear();
+        }
+        for (VarNode n : old) if (n.gdbName != null && !n.gdbName.isEmpty()) g.varDelete(n.gdbName);
+        List<VarNode> next = new ArrayList<>();
+        int seq = 0;
+        for (GdbMi.Var v : roots) {
+            GdbMi.Reply cr = g.varCreate("-", -1, v.name);
+            GdbMi.Var created = GdbMi.varOf(cr);
+            VarNode node = created == null
+                    ? new VarNode("", v.name, v.value, v.type, 0, 0)
+                    : new VarNode(created.name, v.name, created.value, created.type,
+                            created.numChild, 0);
+            node.key = "v" + (seq++);
+            next.add(node);
+        }
+        GdbMi.Reply tr = g.threadInfo();
+        List<GdbMi.ThreadInfo> ts = GdbMi.threadsOf(tr);
+
+        synchronized (nodeByKey) {
+            for (VarNode n : next) nodeByKey.put(n.key, n);
+        }
+        frames = fs;
+        rootNodes = next;
+        threads = ts;
+        evaluateWatches(g);
+        String inline = inlineValuesForCard();
+        pushInline(inline);
+        pushUpdate();
+    }
+
+    private static final class VarNode {
+        final String gdbName, expr, value, type;
+        final int numChild, depth;
+        String key;
+        boolean expanded;
+        boolean loaded;
+        List<VarNode> children = new ArrayList<>();
+
+        VarNode(String gdbName, String expr, String value, String type, int numChild, int depth) {
+            this.gdbName = gdbName == null ? "" : gdbName;
+            this.expr = expr == null ? "" : expr;
+            this.value = value == null ? "" : value;
+            this.type = type == null ? "" : type;
+            this.numChild = numChild;
+            this.depth = depth;
+        }
+    }
+
+    private void onLocalSelected(String key) {
+        VarNode node;
+        synchronized (nodeByKey) { node = nodeByKey.get(key); }
+        if (node == null) return;
+        if (node.numChild <= 0 && node.children.isEmpty()) return;
+        if (node.loaded) {
+            node.expanded = !node.expanded;
+            pushUpdate();
+            return;
+        }
+        GdbMi g = gdb;
+        if (g == null || !g.alive()) return;
+        runAsync(() -> {
+            GdbMi.Reply r = g.varListChildren(node.gdbName, true);
+            List<VarNode> kids = new ArrayList<>();
+            int seq = 0;
+            for (GdbMi.VarChild c : GdbMi.varChildrenOf(r)) {
+                VarNode n = new VarNode(c.name, c.exp, c.value, c.type, c.numChild, node.depth + 1);
+                n.key = node.key + "_" + (seq++);
+                kids.add(n);
+            }
+            node.children = kids;
+            node.loaded = true;
+            node.expanded = true;
+            synchronized (nodeByKey) { for (VarNode n : kids) nodeByKey.put(n.key, n); }
+            pushUpdate();
+        });
     }
 
     private static boolean isUserFrame(GdbMi.Stop s) {
@@ -271,21 +611,79 @@ public class DebuggerView implements View {
         return where;
     }
 
-    private void doContinue() { if (requireStopped("continue")) { steppingInto = false; gdb.cont(); } }
+    private String stopDetail(GdbMi.Stop s) {
+        StringBuilder sb = new StringBuilder();
+        if (s.reason.startsWith("breakpoint-hit")) {
+            sb.append(s.bkptno > 0 ? "breakpoint #" + s.bkptno : "breakpoint");
+        } else if (s.reason.startsWith("end-stepping") || s.reason.startsWith("end-stepping-range")) {
+            sb.append("step complete");
+        } else if (s.reason.startsWith("signal")) {
+            sb.append("signal ").append(s.signal.isEmpty() ? "?" : s.signal);
+            if (!s.signalMeaning.isEmpty()) sb.append(" (").append(s.signalMeaning).append(')');
+        } else if (s.reason.startsWith("function-finished")) {
+            sb.append("returned from ").append(demangle(s.func));
+        } else {
+            sb.append(s.reason);
+        }
+        if (s.threadId > 0) sb.append("  ·  thread ").append(s.threadId);
+        String elapsed = elapsedText();
+        if (!elapsed.isEmpty()) sb.append("  ·  ").append(elapsed);
+        return sb.toString();
+    }
+
+    private String elapsedText() {
+        if (startedAt <= 0) return "";
+        long ms = System.currentTimeMillis() - startedAt;
+        return String.format(Locale.ROOT, "%.1fs", ms / 1000.0);
+    }
+
+    private void doContinue() {
+        if (requireStopped("continue")) { steppingInto = false; gdb.cont(); }
+    }
+
+    private void doPause() {
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || isStopped()) {
+            appendConsole("[gdb] pause ignored: debuggee is not running\n");
+            pushUpdate();
+            return;
+        }
+        status = "pausing";
+        appendConsole("[gdb] interrupting ...\n");
+        g.interrupt();
+        pushUpdate();
+    }
+
     private void doStep() {
         if (!requireStopped("step into")) return;
         steppingInto = true;
         userFrameBudget = MAX_USER_FRAME_SKIPS;
         gdb.stepInto();
     }
+
     private void doNext()     { if (requireStopped("next")) { steppingInto = false; gdb.stepOver(); } }
     private void doStepOut()  { if (requireStopped("step out")) { steppingInto = false; gdb.stepOut(); } }
+
+    private void doRestart() {
+        final String binary = binaryPath;
+        if (binary == null || binary.isEmpty()) {
+            runAsync(this::buildAndRun);
+            return;
+        }
+        appendConsole("[gdb] restarting " + simpleName(binary) + " ...\n");
+        runAsync(() -> {
+            stopGdb();
+            startGdb(binary);
+        });
+    }
+
     private void doStop() {
         steppingInto = false;
         userFrameBudget = 0;
-        if (gdb != null) { gdb.quit(); gdb = null; }
-        status = "idle"; stopLoc = "";
+        stopGdb();
+        status = "idle"; stopLoc = ""; stopDetail = ""; stopFile = ""; stopLine = -1;
         pushLine("", -1);
+        clearInline();
         appendConsole("[gdb] stopped by user\n");
         pushUpdate();
     }
@@ -305,6 +703,319 @@ public class DebuggerView implements View {
 
     private void pushLine(String file, int line) {
         if (lineListener != null) lineListener.onDebugLine(file, line);
+    }
+
+    // --------------------------------------------------------------- inspection
+
+    private void selectFrame(int level) {
+        selectedFrame = level;
+        GdbMi.Frame frame = null;
+        for (GdbMi.Frame f : frames) {
+            if (f.level == level) { frame = f; break; }
+        }
+        if (frame != null && host != null && frame.line > 0 && !frame.file.isEmpty()) {
+            String path = frame.file;
+            if (!path.startsWith("/") && projectDir != null) {
+                path = projectDir.resolve(path).toString();
+            }
+            host.revealFile(path, frame.line);
+            stopFile = path;
+            stopLine = frame.line;
+            pushLine(path, frame.line);
+            pushInline(inlineValuesForCard());
+        }
+        GdbMi g = gdb;
+        if (g != null && g.alive()) runAsync(this::refreshInspect);
+        pushUpdate();
+    }
+
+    private void selectThread(int id) {
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || id <= 0) return;
+        runAsync(() -> {
+            g.threadSelect(id);
+            selectedFrame = 0;
+            refreshInspect();
+        });
+        pushUpdate();
+    }
+
+    /** Insert a temporary breakpoint on {@code path:line} and continue. Requires a stopped session. */
+    public void runToCursor(String path, int line) {
+        if (gdb == null || !gdb.alive() || !isStopped()) {
+            toast("run to cursor needs a stopped debug session", "error");
+            return;
+        }
+        if (path == null || path.isEmpty() || line <= 0) return;
+        final String disk = store.diskPath(path);
+        appendConsole("[gdb] run to " + simpleName(disk) + ":" + line + "\n");
+        runAsync(() -> {
+            GdbMi g = gdb;
+            if (g == null || !g.alive()) return;
+            GdbMi.Reply r = g.breakInsertTemp(disk, line);
+            if (!r.ok) {
+                appendConsole("[gdb error] run to cursor: " + r.msg() + "\n");
+                pushUpdate();
+                return;
+            }
+            g.cont();
+        });
+    }
+
+    // --------------------------------------------------------------- evaluate / watch
+
+    /** Value of an expression for a hover tooltip; null when not stopped. */
+    public String evaluateHover(String expr) {
+        if (expr == null || expr.trim().isEmpty()) return null;
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || !isStopped()) return null;
+        GdbMi.Reply r = g.dataEvaluate(expr.trim());
+        return r != null && r.ok ? orEmpty(r.map.str("value")) : null;
+    }
+
+    private void evaluateWatch() {
+        String expr = watchField == null ? "" : watchField.value().trim();
+        if (expr.isEmpty()) return;
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || !isStopped()) {
+            watchResult.setText("not stopped");
+            return;
+        }
+        runAsync(() -> {
+            GdbMi.Reply r = g.dataEvaluate(expr);
+            String out = r.ok ? orEmpty(r.map.str("value")) : r.msg();
+            watchValues.put(expr, out);
+            watchResult.setText(expr + " = " + out);
+            appendConsole("[eval] " + expr + " = " + out + "\n");
+            pushUpdate();
+        });
+    }
+
+    private void addWatch() {
+        String expr = watchField == null ? "" : watchField.value().trim();
+        if (expr.isEmpty()) return;
+        synchronized (watches) { if (!watches.contains(expr)) watches.add(expr); }
+        evaluateWatch();
+        pushUpdate();
+    }
+
+    private void evaluateWatches(GdbMi g) {
+        List<String> copy;
+        synchronized (watches) { copy = new ArrayList<>(watches); }
+        for (String expr : copy) {
+            GdbMi.Reply r = g.dataEvaluate(expr);
+            watchValues.put(expr, r.ok ? orEmpty(r.map.str("value")) : r.msg());
+        }
+    }
+
+    // --------------------------------------------------------------- breakpoint panel
+
+    private void onBreakpointSelected(String key) {
+        selectedBpKey = key;
+        BreakpointStore.Breakpoint bp = bpFromKey(key);
+        if (bp == null) return;
+        conditionField.setValue(bp.condition);
+        logField.setValue(bp.logMessage);
+        if (host != null) host.revealFile(store.diskPath(bp.path), bp.line);
+        pushUpdate();
+    }
+
+    private void onBreakpointAction(String key, String op) {
+        BreakpointStore.Breakpoint bp = bpFromKey(key);
+        if (bp == null) return;
+        switch (op) {
+            case "toggle": store.setEnabled(bp.path, bp.line, !bp.enabled); break;
+            case "remove": store.remove(bp.path, bp.line); break;
+            case "cond":
+            case "log":
+                selectedBpKey = key;
+                conditionField.setValue(bp.condition);
+                logField.setValue(bp.logMessage);
+                break;
+            default: break;
+        }
+        pushUpdate();
+    }
+
+    private void applyCondition() {
+        BreakpointStore.Breakpoint bp = bpFromKey(selectedBpKey);
+        if (bp == null) { toast("select a breakpoint first", "error"); return; }
+        store.setCondition(bp.path, bp.line, conditionField.value());
+        appendConsole("[bp] condition for " + simpleName(bp.path) + ":" + bp.line
+                + " = " + conditionField.value() + "\n");
+        pushUpdate();
+    }
+
+    private void applyLogMessage() {
+        BreakpointStore.Breakpoint bp = bpFromKey(selectedBpKey);
+        if (bp == null) { toast("select a breakpoint first", "error"); return; }
+        store.setLogMessage(bp.path, bp.line, logField.value());
+        appendConsole("[bp] log message for " + simpleName(bp.path) + ":" + bp.line
+                + " = " + logField.value() + "\n");
+        pushUpdate();
+    }
+
+    private void toggleSelectedBreakpoint() {
+        BreakpointStore.Breakpoint bp = bpFromKey(selectedBpKey);
+        if (bp == null) { toast("select a breakpoint first", "error"); return; }
+        store.setEnabled(bp.path, bp.line, !bp.enabled);
+        pushUpdate();
+    }
+
+    private void removeSelectedBreakpoint() {
+        BreakpointStore.Breakpoint bp = bpFromKey(selectedBpKey);
+        if (bp == null) { toast("select a breakpoint first", "error"); return; }
+        store.remove(bp.path, bp.line);
+        selectedBpKey = "";
+        pushUpdate();
+    }
+
+    private BreakpointStore.Breakpoint bpFromKey(String key) {
+        if (key == null || key.isEmpty()) return null;
+        int sep = key.lastIndexOf('#');
+        if (sep <= 0) return null;
+        int line;
+        try { line = Integer.parseInt(key.substring(sep + 1)); } catch (NumberFormatException e) { return null; }
+        return store.get(key.substring(0, sep), line);
+    }
+
+    private static String bpKey(BreakpointStore.Breakpoint bp) { return bp.path + "#" + bp.line; }
+
+    // --------------------------------------------------------------- catchpoints
+
+    private void toggleCatchThrow() {
+        GdbMi g = gdb;
+        if (g == null || !g.alive()) { toast("start a debug session first", "error"); return; }
+        if (!catchThrow) {
+            runAsync(() -> {
+                GdbMi.Reply r = g.request("-catch-throw", 5000);
+                GdbMi.BreakpointInfo info = GdbMi.singleBreakpoint(r);
+                catchThrow = r.ok;
+                catchThrowNumber = info == null ? -1 : info.number;
+                appendConsole("[gdb] catch throw " + (r.ok ? "enabled" : "failed: " + r.msg()) + "\n");
+                pushUpdate();
+            });
+        } else {
+            final int number = catchThrowNumber;
+            runAsync(() -> {
+                if (number > 0) g.breakDelete(number);
+                catchThrow = false;
+                catchThrowNumber = -1;
+                appendConsole("[gdb] catch throw disabled\n");
+                pushUpdate();
+            });
+        }
+    }
+
+    private void toggleCatchSignal() {
+        GdbMi g = gdb;
+        if (g == null || !g.alive()) { toast("start a debug session first", "error"); return; }
+        boolean on = !catchSigsegv;
+        String cmd = on ? "handle SIGSEGV stop print" : "handle SIGSEGV nostop noprint";
+        runAsync(() -> {
+            g.request("-interpreter-exec console " + GdbMi.cquote(cmd), 5000);
+            catchSigsegv = on;
+            appendConsole("[gdb] " + cmd + "\n");
+            pushUpdate();
+        });
+    }
+
+    // --------------------------------------------------------------- stdin REPL
+
+    private String createStdinFifo() {
+        try {
+            Path dir = (projectDir == null ? Path.of(".") : projectDir).resolve(".rio-debug");
+            Files.createDirectories(dir);
+            Path fifo = dir.resolve("stdin.fifo");
+            Files.deleteIfExists(fifo);
+            Process p = new ProcessBuilder("mkfifo", "-m", "600", fifo.toString())
+                    .redirectErrorStream(true).start();
+            if (!p.waitFor(3, TimeUnit.SECONDS) || p.exitValue() != 0) return "";
+            return fifo.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void openStdinWriter(String fifo) {
+        Thread t = new Thread(() -> {
+            try {
+                FileOutputStream out = new FileOutputStream(fifo, true);
+                stdinStream = out;
+            } catch (IOException ignored) { }
+        }, "rio-debug-stdin");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void sendStdin() {
+        String text = stdinField == null ? "" : stdinField.value();
+        OutputStream out = stdinStream;
+        if (out == null) {
+            toast("inferior stdin is not connected", "error");
+            return;
+        }
+        try {
+            out.write((text + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            appendConsole("[stdin] " + text + "\n");
+            stdinField.setValue("");
+            pushUpdate();
+        } catch (IOException e) {
+            toast("stdin write failed: " + e.getMessage(), "error");
+        }
+    }
+
+    private void closeStdin() {
+        OutputStream out = stdinStream;
+        stdinStream = null;
+        if (out != null) try { out.close(); } catch (IOException ignored) { }
+        if (!stdinFifo.isEmpty()) try { Files.deleteIfExists(Path.of(stdinFifo)); } catch (Exception ignored) { }
+        stdinFifo = "";
+    }
+
+    // --------------------------------------------------------------- inline values
+
+    private String inlineValuesForCard() {
+        if (stopFile.isEmpty() || stopLine <= 0) return "";
+        String lineText = "";
+        try {
+            List<String> lines = Files.readAllLines(Path.of(stopFile), StandardCharsets.UTF_8);
+            if (stopLine <= lines.size()) lineText = lines.get(stopLine - 1);
+        } catch (Exception ignored) { }
+        if (lineText.isEmpty()) return "";
+        List<VarNode> roots = rootNodes;
+        StringBuilder sb = new StringBuilder();
+        Set<String> seen = new HashSet<>();
+        for (VarNode n : roots) {
+            if (n.expr.isEmpty() || n.value.isEmpty() || n.value.length() > 60) continue;
+            if (!containsWord(lineText, n.expr) || !seen.add(n.expr)) continue;
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(n.expr).append(" = ").append(n.value);
+        }
+        return sb.toString();
+    }
+
+    private void pushInline(String text) {
+        if (host != null) host.setInlineValues(stopFile, stopLine, text == null ? "" : text);
+    }
+
+    private void clearInline() {
+        if (host != null) host.setInlineValues("", -1, "");
+    }
+
+    private static boolean containsWord(String text, String word) {
+        int from = 0;
+        while (true) {
+            int i = text.indexOf(word, from);
+            if (i < 0) return false;
+            int before = i - 1;
+            int after = i + word.length();
+            boolean leftOk = before < 0 || !Character.isJavaIdentifierPart(text.charAt(before));
+            boolean rightOk = after >= text.length() || !Character.isJavaIdentifierPart(text.charAt(after));
+            if (leftOk && rightOk) return true;
+            from = i + 1;
+        }
     }
 
     // --------------------------------------------------------------- compile
@@ -333,14 +1044,25 @@ public class DebuggerView implements View {
         cmd.addAll(javaFiles);
 
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
+            // Merge stderr into stdout so reading one stream can never deadlock on
+            // the other's full pipe (same fix as AgentsView).
+            ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
             Process p = pb.start();
-            String stdout = readAll(p.getInputStream());
-            String stderr = readAll(p.getErrorStream());
-            String log = stdout + (stderr.isEmpty() ? "" : "\n" + stderr);
-            boolean done = p.waitFor(60, TimeUnit.SECONDS);
-            if (!done) { p.destroyForcibly(); throw new BuildException("compiler timed out\n" + log); }
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            Thread reader = new Thread(() -> {
+                try { copy(p.getInputStream(), buf); } catch (IOException ignored) { }
+            }, "rio-debug-compile-reader");
+            reader.setDaemon(true);
+            reader.start();
+            boolean done = p.waitFor(120, TimeUnit.SECONDS);
+            if (!done) {
+                p.destroyForcibly();
+                throw new BuildException("compiler timed out\n" + buf.toString(StandardCharsets.UTF_8));
+            }
+            try { reader.join(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            String log = buf.toString(StandardCharsets.UTF_8);
             if (p.exitValue() != 0) throw new BuildException("compiler exit " + p.exitValue() + "\n" + log);
+            if (!log.isEmpty()) appendConsole(log.endsWith("\n") ? log : log + "\n");
         } catch (IOException e) {
             throw new BuildException("cannot run compiler: " + e.getMessage());
         } catch (InterruptedException e) {
@@ -365,15 +1087,73 @@ public class DebuggerView implements View {
         }
     }
 
+    private void clearConsole() {
+        synchronized (console) { console.setLength(0); }
+        pushUpdate();
+    }
+
     private void refreshWidgets() {
+        boolean stopped = isStopped();
+        boolean live = gdb != null && gdb.alive();
         if (statusLabel != null) {
             statusLabel.setText("debugger: " + status + (stopLoc.isEmpty() ? "" : "  @ " + stopLoc));
         }
-        if (localsBlock != null) localsBlock.setText(localsText());
-        if (stackList != null) stackList.setItems(stackItems());
+        if (detailLabel != null) detailLabel.setText(stopDetail);
+        if (localsList != null) {
+            localsList.setItems(localItems());
+            localsList.setSelected("");
+        }
+        if (stackList != null) {
+            stackList.setItems(stackItems());
+            stackList.setSelected(String.valueOf(selectedFrame));
+        }
+        if (threadList != null) {
+            threadList.setItems(threadItems());
+            String current = "";
+            for (GdbMi.ThreadInfo t : threads) if (t.current) current = String.valueOf(t.id);
+            threadList.setSelected(current);
+        }
+        if (threadInfoLabel != null) {
+            threadInfoLabel.setText(threads.isEmpty() ? "threads:" : "threads (" + threads.size() + "):");
+        }
+        if (breakpointList != null) {
+            breakpointList.setItems(breakpointItems());
+            breakpointList.setSelected(selectedBpKey);
+        }
+        if (bpInfoLabel != null) {
+            BreakpointStore.Breakpoint bp = bpFromKey(selectedBpKey);
+            bpInfoLabel.setText(bp == null ? "no breakpoint selected"
+                    : "selected: " + bp.path + ":" + bp.line
+                    + (bp.verified ? "  verified" : "  unverified")
+                    + (bp.hitCount >= 0 ? "  hits " + bp.hitCount : "")
+                    + (bp.enabled ? "" : "  [disabled]"));
+        }
+        if (watchList != null) {
+            List<ActionList.Item> items = new ArrayList<>();
+            synchronized (watches) {
+                for (String expr : watches) {
+                    String value = watchValues.getOrDefault(expr, "?");
+                    items.add(new ActionList.Item(expr, expr + " = " + value, "", "",
+                            java.util.Collections.singletonList(ActionList.Item.action("x", "remove", ""))));
+                }
+            }
+            watchList.setItems(items);
+        }
         if (consoleBlock != null) {
             synchronized (console) { consoleBlock.setText(console.toString()); }
         }
+        if (catchThrowBtn != null) catchThrowBtn.setLabel(catchThrow ? "Catch throw ✓" : "Catch throw");
+        if (catchSignalBtn != null) catchSignalBtn.setLabel(catchSigsegv ? "Catch SIGSEGV ✓" : "Catch SIGSEGV");
+        if (runBtn != null) {
+            runBtn.setLabel(stopped || live ? "Continue" : "Build & Run");
+            runBtn.setEnabled(!live || stopped);
+        }
+        if (pauseBtn != null) pauseBtn.setEnabled(live && !stopped);
+        if (stopBtn != null) stopBtn.setEnabled(live);
+        if (restartBtn != null) restartBtn.setEnabled(!binaryPath.isEmpty() || !live);
+        if (stepBtn != null) stepBtn.setEnabled(stopped);
+        if (nextBtn != null) nextBtn.setEnabled(stopped);
+        if (stepOutBtn != null) stepOutBtn.setEnabled(stopped);
     }
 
     private void pushUpdate() {
@@ -381,24 +1161,68 @@ public class DebuggerView implements View {
         if (host != null) host.repaint();
     }
 
-    private String localsText() {
-        if (!isStopped()) return "(not stopped)";
-        List<GdbMi.Var> vars = gdb.cachedVars();
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < vars.size(); i++) sb.append(vars.get(i).name).append(" = ").append(vars.get(i).value).append('\n');
-        return sb.length() == 0 ? "(no locals)" : sb.toString();
+    private List<ActionList.Item> localItems() {
+        List<ActionList.Item> items = new ArrayList<>();
+        if (!isStopped() || rootNodes.isEmpty()) {
+            items.add(ActionList.Item.plain("", isStopped() ? "(no locals)" : "(not stopped)"));
+            return items;
+        }
+        for (VarNode n : rootNodes) addVarRows(items, n);
+        return items;
+    }
+
+    private void addVarRows(List<ActionList.Item> items, VarNode n) {
+        StringBuilder label = new StringBuilder();
+        for (int i = 0; i < n.depth; i++) label.append("    ");
+        if (n.numChild > 0 || !n.children.isEmpty()) label.append(n.expanded ? "▾ " : "▸ ");
+        else label.append("  ");
+        label.append(n.expr).append(" = ").append(n.value);
+        if (!n.type.isEmpty()) label.append("  (").append(n.type).append(')');
+        items.add(ActionList.Item.plain(n.key, label.toString()));
+        if (n.expanded) for (VarNode c : n.children) addVarRows(items, c);
     }
 
     private List<ActionList.Item> stackItems() {
         List<ActionList.Item> items = new ArrayList<>();
         if (isStopped()) {
-            List<GdbMi.Frame> fr = gdb.cachedStack();
-            for (int i = 0; i < fr.size(); i++) {
-                GdbMi.Frame f = fr.get(i);
-                String loc = f.file.isEmpty() ? f.func : simpleName(f.file) + ":" + f.line;
-                items.add(ActionList.Item.plain("#" + f.level, "#" + f.level + "  " + demangle(f.func) + "  (" + loc + ")"));
+            for (GdbMi.Frame f : frames) {
+                String loc = f.file.isEmpty() ? "" : "  (" + simpleName(f.file) + ":" + f.line + ")";
+                items.add(new ActionList.Item(String.valueOf(f.level),
+                        "#" + f.level + "  " + demangle(f.func) + loc, "", "", List.of()));
             }
         }
+        return items;
+    }
+
+    private List<ActionList.Item> threadItems() {
+        List<ActionList.Item> items = new ArrayList<>();
+        for (GdbMi.ThreadInfo t : threads) {
+            String loc = t.file.isEmpty() ? t.func : simpleName(t.file) + ":" + t.line;
+            String label = "#" + t.id + "  " + (t.name.isEmpty() ? "thread" : t.name)
+                    + "  " + t.state + (loc.isEmpty() ? "" : "  @ " + loc);
+            items.add(new ActionList.Item(String.valueOf(t.id), label, t.current ? "*" : "", "",
+                    List.of()));
+        }
+        return items;
+    }
+
+    private List<ActionList.Item> breakpointItems() {
+        List<ActionList.Item> items = new ArrayList<>();
+        for (BreakpointStore.Breakpoint bp : store.all()) {
+            StringBuilder label = new StringBuilder(simpleName(bp.path)).append(':').append(bp.line);
+            if (!bp.condition.isEmpty()) label.append("  if ").append(bp.condition);
+            if (!bp.logMessage.isEmpty()) label.append("  log: ").append(bp.logMessage);
+            if (bp.hitCount >= 0) label.append("  hits ").append(bp.hitCount);
+            List<String[]> actions = new ArrayList<>();
+            actions.add(ActionList.Item.action(bp.enabled ? "disable" : "enable",
+                    "toggle", ""));
+            actions.add(ActionList.Item.action("cond", "cond", ""));
+            actions.add(ActionList.Item.action("log", "log", ""));
+            actions.add(ActionList.Item.action("del", "remove", "Remove breakpoint?"));
+            items.add(new ActionList.Item(bpKey(bp), label.toString(),
+                    bp.enabled ? "●" : "○", bp.enabled ? "#e51400" : "#888888", actions));
+        }
+        if (items.isEmpty()) items.add(ActionList.Item.plain("", "(no breakpoints)"));
         return items;
     }
 
@@ -462,12 +1286,12 @@ public class DebuggerView implements View {
         return -1;
     }
 
-    private static String readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    private static String orEmpty(String s) { return s == null ? "" : s; }
+
+    private static void copy(InputStream in, ByteArrayOutputStream out) throws IOException {
         byte[] chunk = new byte[4096];
         int n;
-        while ((n = in.read(chunk)) != -1) buf.write(chunk, 0, n);
-        return buf.toString(StandardCharsets.UTF_8);
+        while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
     }
 
     private static void collectJava(Path dir, List<String> out) {

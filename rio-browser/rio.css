@@ -284,6 +284,7 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 }
 .rw-btn:hover{ border-color:var(--border-active); }
 .rw-btn:active{ background:var(--accent); color:#0d0d10; border-color:var(--accent); }
+.rw-btn:disabled{ opacity:.45; cursor:default; }
 .rw-check{
   display:flex; align-items:center; gap:5px; font-size:12.5px; color:var(--ink);
   cursor:pointer; white-space:nowrap; -webkit-user-select:none; user-select:none;
@@ -519,6 +520,10 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
   width:8px; height:8px; border-radius:50%; background:#e51400;
   box-shadow:0 0 3px rgba(229,20,0,0.8);
 }
+/* Disabled: hollow, dim. Unverified: hollow amber outline. Logpoint: diamond. */
+.gutter-bp-disabled::before{ background:transparent; border:1px solid #8a8a8a; box-shadow:none; }
+.gutter-bp-unverified::before{ background:#3a2a00; border:1px solid #e5c07b; box-shadow:none; }
+.gutter-bp-log::before{ border-radius:2px; transform:translateY(-50%) rotate(45deg); }
 /* The line the debugger is currently stopped on. */
 .gutter-curline{ background:#3a3012; border-left-color:#e5c07b !important; }
 .gutter-curline::after{
@@ -545,6 +550,23 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
   pointer-events:auto; cursor:pointer; user-select:none;
 }
 .zed-fold-chip:hover{ color:#fff; border-color:var(--accent); background:var(--accent-soft); }
+/* Hovered debugger value: a tooltip under the hovered line. */
+.zed-debugtip{
+  position:absolute; z-index:6;
+  padding:2px 8px; border:1px solid var(--border); border-radius:4px;
+  background:#252526; color:#d4d4d4; box-shadow:0 2px 8px rgba(0,0,0,.5);
+  font-size:11px; line-height:16px; white-space:nowrap; max-width:320px;
+  overflow:hidden; text-overflow:ellipsis;
+  pointer-events:none; user-select:none;
+}
+.zed-inline-chip{
+  position:absolute; transform:translateY(2px);
+  padding:0 7px; border:1px solid rgba(229,192,123,.35); border-radius:9px;
+  background:rgba(58,48,18,.92); color:#e5c07b;
+  font-size:10.5px; line-height:16px; white-space:nowrap;
+  pointer-events:none; user-select:none; max-width:60%;
+  overflow:hidden; text-overflow:ellipsis;
+}
 .tok-kw{ color:#c586c0; }
 .tok-str{ color:#ce9178; }
 .tok-num{ color:#b5cea8; }
@@ -590,6 +612,20 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 .diff-add{ color:#8fd19e; }
 .diff-del{ color:#e06c75; }
 .diff-hunk{ color:#569cd6; }
+/* Debugger console: stick to the newest line. */
+.rw-textblock.rw-console{ white-space:pre-wrap; }
+/* Gutter context menu (breakpoint / run-to-cursor). */
+.zed-ctxmenu{
+  position:fixed; z-index:30000; min-width:170px; padding:4px;
+  background:var(--win-bg, #1b1b1f); border:1px solid var(--border-active, #444);
+  border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.45);
+}
+.zed-ctxmenu-item{
+  display:block; width:100%; text-align:left; padding:6px 10px;
+  background:transparent; border:none; color:var(--ink, #ddd); font:inherit;
+  font-size:12px; cursor:pointer; border-radius:4px;
+}
+.zed-ctxmenu-item:hover{ background:var(--accent-soft, #2a2a33); }
 
 /* ---------------- Command palette / fuzzy file finder overlay ---------------- */
 #cmdoverlay{

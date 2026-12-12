@@ -1052,7 +1052,8 @@
       el._pendingActionEdits = {};
       el._blameCol = el.querySelector(".zed-blame");
       el._lang = "text"; el._loaded = false; el._marks = {}; el._path = "";
-      el._breakpoints = {}; el._debugline = -1;
+      el._breakpoints = {}; el._bpInfo = {}; el._debugline = -1;
+      el._inlinevals = ""; el._debugtip = ""; el._debugtipline = -1; el._debugtipcol = -1;
       el._dirty = new Set();
       el._fullText = "";
       el._foldStarts = new Set();
@@ -1327,7 +1328,7 @@
 
       function renderFoldChips() {
         const layer = ensureFoldLayer();
-        layer.innerHTML = "";
+        layer.querySelectorAll(".zed-fold-chip").forEach((c) => c.remove());
         if (!el._foldStarts.size) return;
         const lines = sourceLines();
         const charW = charWidth();
@@ -1350,6 +1351,71 @@
         });
       }
       el._renderFoldChips = renderFoldChips;
+
+      /* ---------------- inline debugger values ---------------- */
+      function renderInlineChips() {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-inline-chip").forEach((c) => c.remove());
+        const text = el._inlinevals || "";
+        if (!text || el._debugline <= 0) return;
+        let idx = -1;
+        for (let i = 0; i < el._viewItems.length; i++) {
+          if (el._viewItems[i].line === el._debugline) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        const charW = charWidth();
+        const lineText = sourceLines()[el._debugline - 1] || "";
+        const chip = document.createElement("div");
+        chip.className = "zed-inline-chip";
+        chip.textContent = text;
+        chip.title = text;
+        chip.style.top = (PAD_TOP + idx * LINE_HEIGHT + 2) + "px";
+        chip.style.left = (12 + textWidth(lineText, charW) + 14) + "px";
+        layer.appendChild(chip);
+      }
+      el._renderInlineChips = renderInlineChips;
+
+      /* ---------------- hover debugger value ---------------- */
+      function renderDebugTip() {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-debugtip").forEach((c) => c.remove());
+        if (!el._debugtip) return;
+        let idx = -1;
+        for (let i = 0; i < el._viewItems.length; i++) {
+          if (el._viewItems[i].line === el._debugtipline) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        const charW = charWidth();
+        const chip = document.createElement("div");
+        chip.className = "zed-debugtip";
+        chip.textContent = el._debugtip;
+        const maxLeft = Math.max(0, body.clientWidth - 260);
+        chip.style.left = Math.min(maxLeft, 12 + el._debugtipcol * charW) + "px";
+        chip.style.top = (PAD_TOP + (idx + 1) * LINE_HEIGHT + 2) + "px";
+        layer.appendChild(chip);
+        if (el._debugTipTimer) clearTimeout(el._debugTipTimer);
+        el._debugTipTimer = setTimeout(() => {
+          el._debugTipTimer = 0;
+          el._debugtip = "";
+          renderDebugTip();
+        }, 6000);
+      }
+      el._renderDebugTip = renderDebugTip;
+
+      function isIdentChar(ch) { return !!ch && /[A-Za-z0-9_$]/.test(ch); }
+      function wordAt(text, col) {
+        if (!text) return "";
+        let i = Math.min(Math.max(col, 0), Math.max(0, text.length - 1));
+        if (!isIdentChar(text.charAt(i))) {
+          if (i > 0 && isIdentChar(text.charAt(i - 1))) i--;
+          else return "";
+        }
+        let a = i, b = i;
+        while (a > 0 && isIdentChar(text.charAt(a - 1))) a--;
+        while (b + 1 < text.length && isIdentChar(text.charAt(b + 1))) b++;
+        const w = text.slice(a, b + 1);
+        return /^[A-Za-z_$]/.test(w) ? w : "";
+      }
 
       /* ---------------- per-file persistence ---------------- */
       function saveFoldsNow() {
@@ -1650,12 +1716,18 @@
           const mark = el._marks[i];
           const cls = mark === "A" ? " gutter-add" : mark === "M" ? " gutter-mod" : mark === "D" ? " gutter-del" : "";
           let hasBp = !!el._breakpoints[i];
+          let bpFlags = el._bpInfo[i] || "";
           if (!hasBp && item.foldStart) {
             for (let ln = item.foldStart; ln <= item.foldEnd; ln++) {
-              if (el._breakpoints[ln]) { hasBp = true; break; }
+              if (el._breakpoints[ln]) { hasBp = true; bpFlags = el._bpInfo[ln] || ""; break; }
             }
           }
-          const bp = hasBp ? " gutter-bp" : "";
+          let bp = hasBp ? " gutter-bp" : "";
+          if (hasBp) {
+            if (bpFlags.indexOf("D") !== -1) bp += " gutter-bp-disabled";
+            if (bpFlags.indexOf("U") !== -1) bp += " gutter-bp-unverified";
+            if (bpFlags.indexOf("L") !== -1) bp += " gutter-bp-log";
+          }
           const isCur = item.foldStart
             ? el._debugline >= item.foldStart && el._debugline <= item.foldEnd
             : i === el._debugline;
@@ -1676,6 +1748,8 @@
             '<span class="gutter-num">' + i + "</span>" + fix + "</div>";
         });
         gutter.innerHTML = html;
+        if (el._renderInlineChips) el._renderInlineChips();
+        if (el._renderDebugTip) el._renderDebugTip();
       }
       el._syncGutter = syncGutter;
 
@@ -1742,11 +1816,28 @@
         const lineEl = e.target.closest(".gutter-line");
         if (!lineEl) return;
         const line = parseInt(lineEl.getAttribute("data-line"), 10);
-        if (!line || !hasDiagnosticAt(line)) return;
+        if (!line) return;
+        if (hasDiagnosticAt(line)) {
+          e.preventDefault();
+          e.stopPropagation();
+          hideMenu();
+          requestCodeActions({ line: line - 1, character: 0 });
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         hideMenu();
-        requestCodeActions({ line: line - 1, character: 0 });
+        showEditorContextMenu(e.clientX, e.clientY, [
+          { label: "Toggle breakpoint", run: () => {
+              el._breakpoints[line] = !el._breakpoints[line];
+              if (!el._breakpoints[line]) delete el._bpInfo[line];
+              syncGutter();
+              send("ACTION id=" + w.id + " widget=" + wid + " op=breakpoint value=" + line);
+            } },
+          { label: "Run to cursor", run: () => {
+              send("ACTION id=" + w.id + " widget=" + wid + " op=runtocursor value=" + line);
+            } },
+        ]);
       });
 
       // Fold icon click collapses/expands; clicking the line number still toggles a breakpoint.
@@ -1769,6 +1860,7 @@
         if (!line) return;
         // optimistic toggle so the dot appears instantly; server echoes authoritative state
         el._breakpoints[line] = !el._breakpoints[line];
+        if (!el._breakpoints[line]) delete el._bpInfo[line];
         syncGutter();
         send("ACTION id=" + w.id + " widget=" + wid + " op=breakpoint value=" + line);
       });
@@ -2121,6 +2213,37 @@
       });
       ta.addEventListener("keyup", () => { syncStatus(); revealCaret(); });
       ta.addEventListener("click", () => { syncStatus(); revealCaret(); });
+
+      // Debugger hover: evaluate the identifier under the mouse and show its value.
+      let debugHoverTimer = 0;
+      let debugHoverKey = "";
+      ta.addEventListener("mousemove", (e) => {
+        if (!el._debugline || el._debugline <= 0) return;
+        if (!document.caretPositionFromPoint) return;
+        const cpos = document.caretPositionFromPoint(e.clientX, e.clientY);
+        if (!cpos || cpos.offsetNode !== ta) return;
+        const spos = viewOffsetToSourcePos(cpos.offset);
+        const lineText = sourceLines()[spos.line - 1] || "";
+        const word = wordAt(lineText, spos.col);
+        if (!word) {
+          if (debugHoverTimer) { clearTimeout(debugHoverTimer); debugHoverTimer = 0; }
+          debugHoverKey = "";
+          return;
+        }
+        const key = word + "@" + spos.line + ":" + spos.col;
+        if (key === debugHoverKey) return;
+        debugHoverKey = key;
+        if (debugHoverTimer) clearTimeout(debugHoverTimer);
+        debugHoverTimer = setTimeout(() => {
+          debugHoverTimer = 0;
+          send("ACTION id=" + w.id + " widget=" + wid + " op=hover value=" +
+            encodeURIComponent(word + "\u0001" + spos.line + "\u0001" + spos.col));
+        }, 320);
+      });
+      ta.addEventListener("mouseleave", () => {
+        if (debugHoverTimer) { clearTimeout(debugHoverTimer); debugHoverTimer = 0; }
+        debugHoverKey = "";
+      });
       ta.addEventListener("keydown", (e) => {
         const pairs = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'" };
         const closers = ")]}\"'";
@@ -2299,6 +2422,11 @@
     if (type === "button") {
       el.textContent = decodeURIComponent(wkv.label || "");
       el._confirmMsg = wkv.confirm ? decodeURIComponent(wkv.confirm) : "";
+      el._hotkey = wkv.hotkey ? decodeURIComponent(wkv.hotkey) : "";
+      const disabled = wkv.disabled === "1";
+      el.disabled = disabled;
+      if (el._hotkey) el.title = "Shortcut: " + el._hotkey;
+      else if (!el.title) el.title = "";
     } else if (type === "checkbox") {
       const cb = el.querySelector("input");
       const span = el.querySelector("span");
@@ -2423,12 +2551,24 @@
       });
       el._marks = marks;
 
-      // parse breakpoints: "line;line;..." and current debug line (1-based, -1 = none)
+      // parse breakpoints: "line;line,DU;..." and current debug line (1-based, -1 = none)
       const bpRaw = decodeURIComponent(wkv.breakpoints || "");
       const bps = {};
-      bpRaw.split(";").filter(Boolean).forEach((s) => { const n = parseInt(s, 10); if (n) bps[n] = true; });
+      const bpInfo = {};
+      bpRaw.split(";").filter(Boolean).forEach((entry) => {
+        const bits = entry.split(",");
+        const n = parseInt(bits[0], 10);
+        if (!n) return;
+        bps[n] = true;
+        if (bits[1]) bpInfo[n] = bits[1];
+      });
       el._breakpoints = bps;
+      el._bpInfo = bpInfo;
       el._debugline = parseInt(wkv.debugline, 10) || -1;
+      el._inlinevals = decodeURIComponent(wkv.inlinevals || "");
+      el._debugtip = decodeURIComponent(wkv.debugtip || "");
+      el._debugtipline = parseInt(wkv.debugtipline, 10) || -1;
+      el._debugtipcol = Math.max(0, parseInt(wkv.debugtipcol, 10) || 0);
 
       const content = decodeURIComponent(wkv.content || "");
       const pathChanged = el._path !== path;
@@ -2665,10 +2805,15 @@
 
   function renderTextBlock(el, wkv) {
     const text = decodeURIComponent(wkv.text || "");
-    if (wkv.kind === "diff") {
+    const kind = wkv.kind || "plain";
+    if (kind === "diff") {
       el.innerHTML = highlightDiff(text);
     } else {
       el.textContent = text;
+      if (kind === "console") {
+        el.classList.add("rw-console");
+        el.scrollTop = el.scrollHeight;
+      }
     }
   }
 
@@ -4291,6 +4436,16 @@
     { label: "Unfold all", run: () => withActiveEditor((el) => el._unfoldAll(true)) },
     { label: "Toggle code folding", run: () => withActiveEditor((el) => el._toggleFoldAll()) },
     { label: "Toggle git blame", run: () => withActiveEditor((el) => el._toggleBlame()) },
+    { label: "Debug current file", run: () => withActiveEditor((el, win, wid) => send("ACTION id=" + win.id + " widget=" + wid + " op=debug")) },
+    { label: "Run to cursor", run: () => withActiveEditor((el, win, wid) => {
+        const ta = el._ta;
+        if (!ta) return;
+        const before = ta.value.substring(0, ta.selectionStart);
+        const viewLine = before.split("\n").length;
+        const item = el._viewItems[viewLine - 1];
+        const line = item ? item.line : viewLine;
+        send("ACTION id=" + win.id + " widget=" + wid + " op=runtocursor value=" + line);
+      }) },
     { label: "Go to file... (Ctrl+P)", run: () => openFuzzyFinder() },
     { label: "Keyboard shortcuts", run: () => showShortcuts() },
   ];
@@ -4349,7 +4504,63 @@
     if (!win) return;
     const wid = findWidgetIdOfType(win, "codeeditor");
     const el = win.domWidgets.get(wid);
-    if (el) fn(el);
+    if (el) fn(el, win, wid);
+  }
+
+  // ---- declarative button hotkeys (describe field hotkey="F5" etc.) ----
+  function hotkeyCombo(e) {
+    const k = e.key;
+    if (!/^F\d+$/.test(k) && k.length !== 1) return "";
+    let combo = "";
+    if (e.ctrlKey || e.metaKey) combo += "Ctrl+";
+    if (e.altKey) combo += "Alt+";
+    if (e.shiftKey) combo += "Shift+";
+    return combo + (k.length === 1 ? k.toUpperCase() : k);
+  }
+
+  function fireHotkey(e) {
+    const combo = hotkeyCombo(e);
+    if (!combo) return false;
+    let activeBtn = null, anyBtn = null;
+    wins.forEach((win) => {
+      if (!win.domWidgets) return;
+      win.domWidgets.forEach((elw) => {
+        if (elw._rwType === "button" && elw._hotkey === combo && !elw.disabled) {
+          if (win.el.classList.contains("active")) activeBtn = elw;
+          else if (!anyBtn) anyBtn = elw;
+        }
+      });
+    });
+    const btn = activeBtn || anyBtn;
+    if (!btn) return false;
+    e.preventDefault();
+    btn.click();
+    return true;
+  }
+
+  // ---- small editor context menu (gutter: breakpoint / run-to-cursor) ----
+  function showEditorContextMenu(x, y, items) {
+    const old = document.querySelector(".zed-ctxmenu");
+    if (old) old.remove();
+    const menu = document.createElement("div");
+    menu.className = "zed-ctxmenu";
+    items.forEach((it) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "zed-ctxmenu-item";
+      b.textContent = it.label;
+      b.addEventListener("click", () => { menu.remove(); it.run(); });
+      menu.appendChild(b);
+    });
+    menu.style.left = x + "px";
+    menu.style.top = y + "px";
+    document.body.appendChild(menu);
+    setTimeout(() => {
+      const close = (ev) => {
+        if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener("pointerdown", close, true); }
+      };
+      document.addEventListener("pointerdown", close, true);
+    }, 0);
   }
 
   function collectAllFiles() {
@@ -4418,14 +4629,17 @@
 
   document.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
+    const overlayOpen = overlayEl && overlayEl.style.display !== "none";
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "p") {
       e.preventDefault();
       openCommandPalette();
     } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === "p") {
       e.preventDefault();
       openFuzzyFinder();
-    } else if (e.key === "Escape" && overlayEl && overlayEl.style.display !== "none") {
+    } else if (e.key === "Escape" && overlayOpen) {
       closeOverlay();
+    } else if (!overlayOpen) {
+      fireHotkey(e);
     }
   });
 })();

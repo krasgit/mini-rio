@@ -67,6 +67,11 @@ public class DebuggerApp implements App, DomApp {
         for (DebuggerView v : views.values()) v.setBreakpoints(bps);
     }
 
+    /** Run to a source location in every live debugger view owned by this app. */
+    public void runToCursor(String path, int line) {
+        for (DebuggerView v : views.values()) v.runToCursor(path, line);
+    }
+
     @Override public String name() { return "debug"; }
 
     @Override

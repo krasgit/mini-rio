@@ -62,20 +62,34 @@ public class ZedEditor implements App, DomApp {
 
     /** All breakpoints currently set in this window's editor, keyed by file path (1-based lines). */
     public java.util.Map<String, java.util.Set<Integer>> allBreakpoints(Window w) {
-        java.util.Map<String, java.util.Set<Integer>> out = new java.util.HashMap<>();
-        CodeEditorWidget e = editors.get(w.id);
-        if (e != null) {
-            String path = e.getBoundPath();
-            if (!path.isEmpty()) out.put(path, e.breakpointsFor(path));
-        }
-        return out;
+        return BreakpointStore.INSTANCE.legacyMap();
     }
 
     /** Highlight the current execution line in this window's editor (line &lt;= 0 clears). */
     public void setDebugLine(Window w, String path, int line) {
         ensurePanel(w);
         CodeEditorWidget e = editors.get(w.id);
-        if (e != null) e.setDebugLine(path, line);
+        if (e != null) e.setDebugLine(toVfsPath(path), line);
+    }
+
+    /** Inline debugger values for a line; "" clears the chip. */
+    public void setInlineValues(Window w, String path, int line, String text) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.setInlineValues(toVfsPath(path), line, text);
+    }
+
+    /** Map an absolute path under the workspace root (or a relative one) to a Vfs path. */
+    private String toVfsPath(String path) {
+        if (path == null) return "";
+        String p = path.replace('\\', '/');
+        if (collab.root != null) {
+            String root = collab.root.toAbsolutePath().toString().replace('\\', '/');
+            if (root.endsWith("/")) root = root.substring(0, root.length() - 1);
+            if (p.equals(root)) return "/";
+            if (p.startsWith(root + "/")) p = p.substring(root.length());
+        }
+        return p.startsWith("/") ? p : "/" + p;
     }
 
     /** Register a "debug the current file" listener for this window's editor. */
@@ -83,6 +97,13 @@ public class ZedEditor implements App, DomApp {
         ensurePanel(w);
         CodeEditorWidget e = editors.get(w.id);
         if (e != null) e.onDebugRequest(listener);
+    }
+
+    /** Register a "run to this line" listener for this window's editor. */
+    public void onRunToCursor(Window w, java.util.function.Consumer<Integer> listener) {
+        ensurePanel(w);
+        CodeEditorWidget e = editors.get(w.id);
+        if (e != null) e.onRunToCursor(listener);
     }
 
     /** Path of the file currently bound in this window's editor, or "" if none (untitled). */
@@ -142,6 +163,16 @@ public class ZedEditor implements App, DomApp {
                 if (collab.root == null) return "";
                 String rel = path.startsWith("/") ? path.substring(1) : path;
                 return GitBlameUtil.blameBlob(collab.root, rel);
+            }
+            @Override public java.util.Set<Integer> breakpoints(String path) {
+                return BreakpointStore.INSTANCE.lines(path);
+            }
+            @Override public String breakpointBlob(String path) {
+                return BreakpointStore.INSTANCE.describeBlob(path);
+            }
+            @Override public boolean toggleBreakpoint(String path, int line) {
+                BreakpointStore.INSTANCE.toggle(path, line);
+                return true;
             }
         };
 

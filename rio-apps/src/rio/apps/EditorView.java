@@ -82,6 +82,16 @@ public class EditorView implements View {
                 String rel = path.startsWith("/") ? path.substring(1) : path;
                 return GitBlameUtil.blameBlob(collab.root, rel);
             }
+            @Override public java.util.Set<Integer> breakpoints(String path) {
+                return BreakpointStore.INSTANCE.lines(path);
+            }
+            @Override public String breakpointBlob(String path) {
+                return BreakpointStore.INSTANCE.describeBlob(path);
+            }
+            @Override public boolean toggleBreakpoint(String path, int line) {
+                BreakpointStore.INSTANCE.toggle(path, line);
+                return true;
+            }
         };
 
         editor = new CodeEditorWidget(port);
@@ -119,6 +129,16 @@ public class EditorView implements View {
         if (editor != null) editor.setDebugLine(path, line);
     }
 
+    /** Inline debugger values for a line; "" clears the chip. */
+    public void setInlineValues(String path, int line, String text) {
+        if (editor != null) editor.setInlineValues(toVfsPath(path), line, text);
+    }
+
+    /** Route identifier hover to the debugger; the function returns the value or null. */
+    public void setHoverEvaluator(java.util.function.Function<String, String> f) {
+        if (editor != null) editor.setHoverEvaluator(f);
+    }
+
     /**
      * Show a gdb stop by absolute or workspace-relative source path. Only files
      * that exist in the Vfs and have a .java extension are marked; runtime C
@@ -152,6 +172,21 @@ public class EditorView implements View {
 
     public void onDebugRequest(java.util.function.Consumer<String> l) {
         if (editor != null) editor.onDebugRequest(l);
+    }
+
+    public void onRunToCursor(java.util.function.Consumer<Integer> l) {
+        if (editor != null) editor.onRunToCursor(l);
+    }
+
+    /** Open a workspace-relative or absolute source path at a 1-based line. */
+    public void revealFile(String path, int line) {
+        if (editor == null || path == null || path.isEmpty()) return;
+        String vfsPath = toVfsPath(path);
+        Vfs.Node n = resolve(vfsPath);
+        if (n != null && !n.dir) {
+            editor.openFile(vfsPath, n.name);
+            if (line > 0) editor.jumpToLine(line);
+        }
     }
 
     @Override

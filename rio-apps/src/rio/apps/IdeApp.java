@@ -131,10 +131,18 @@ public class IdeApp implements App, DomApp {
                 if (s.debug != null) updateDebugTarget(s, Vfs.path(file));
                 updateStatus(s);
             }
+            @Override public void revealFile(String path, int line) {
+                s.editor.revealFile(path, line);
+                updateStatus(s);
+            }
+            @Override public void setInlineValues(String path, int line, String text) {
+                s.editor.setInlineValues(path, line, text);
+            }
         };
 
         s.editor.mount(host);
         s.editor.build(s.editorBox, host);
+        s.editor.setHoverEvaluator(expr -> s.debug == null ? null : s.debug.evaluateHover(expr));
 
         s.files = new WorkspaceOps(collab, new WorkspaceOps.Reporter() {
             @Override public void info(String text) { host.toast(text, "info"); }
@@ -193,11 +201,18 @@ public class IdeApp implements App, DomApp {
 
         s.host = host;
         s.editor.onBreakpointToggle((path, line) -> {
-            if (s.debug == null) return;
-            Map<String, java.util.Set<Integer>> bps = new HashMap<>();
-            String bound = s.editor.boundPath();
-            if (!bound.isEmpty()) bps.put(bound, s.editor.breakpointsFor(bound));
-            s.debug.setBreakpoints(bps);
+            // The shared BreakpointStore has already been updated by the editor port;
+            // just repaint so gutter flags stay in sync.
+            if (s.debug != null) s.debug.beforeDescribe();
+            host.repaint();
+        });
+        s.editor.onRunToCursor(line -> {
+            ensureDockView(s, "debug");
+            s.dock = "debug";
+            s.activity.setActive("debug");
+            updateDebugTarget(s, s.editor.boundPath());
+            if (s.debug != null) s.debug.runToCursor(s.editor.boundPath(), line);
+            rebuild(s);
         });
         s.editor.onDebugRequest(path -> {
             ensureDockView(s, "debug");
@@ -228,6 +243,9 @@ public class IdeApp implements App, DomApp {
             s.debugBox.style("width", "100%").style("height", "100%");
             s.debug.mount(s.host);
             s.debug.build(s.debugBox, s.host);
+            // The debugger may be opened from the activity bar, without a "debug this
+            // file" request: aim it at the file that is open right now.
+            updateDebugTarget(s, s.editor.boundPath());
         } else if ("agents".equals(which) && s.agents == null) {
             s.agents = new AgentsView(toolchain.get(), workspaceRoot);
             s.agentsBox = new Box("column", 0);

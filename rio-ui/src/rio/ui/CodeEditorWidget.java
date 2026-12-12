@@ -41,6 +41,16 @@ public class CodeEditorWidget extends AbstractWidget {
         String viewers(String path);
         /** "line,hash,author,time,summary;..." git blame rows, or "" if unavailable. */
         String blame(String path);
+        /**
+         * Breakpoint lines for {@code path}, or null to let the widget keep its own
+         * private map (legacy behaviour). When a shared store is used, toggles go
+         * through {@link #toggleBreakpoint} and are visible to every editor.
+         */
+        default Set<Integer> breakpoints(String path) { return null; }
+        /** Optional richer gutter blob ("line,DU;...") when a shared store is used. */
+        default String breakpointBlob(String path) { return null; }
+        /** Toggle a breakpoint in the shared store; false means "not handled". */
+        default boolean toggleBreakpoint(String path, int line) { return false; }
     }
 
     private static final class Tab {
@@ -61,12 +71,22 @@ public class CodeEditorWidget extends AbstractWidget {
     /** Current debug stop: path and 1-based line, or "" / -1 when not stopped. */
     private String debugPath = "";
     private int debugLine = -1;
+    private String inlineValues = "";
+    private String inlinePath = "";
+    private int inlineLine = -1;
+    private java.util.function.Function<String, String> hoverEvaluator;
+    private String debugTip = "";
+    private int debugTipLine = -1;
+    private int debugTipCol = -1;
+    private long debugTipUntil = 0;
     /** Whether the client currently wants the git-blame column for this editor. */
     private boolean blameOn = false;
     /** Fired when the user toggles a breakpoint: (path, line) -- line is 1-based. */
     private BiConsumer<String, Integer> breakpointListener;
     /** Fired when the user asks to debug the current file (path of the bound file). */
     private Consumer<String> debugListener;
+    /** Fired when the user asks to run to a line (1-based) in the bound file. */
+    private Consumer<Integer> runToCursorListener;
 
     public CodeEditorWidget(CollabPort collab) {
         this.collab = collab;
@@ -95,8 +115,13 @@ public class CodeEditorWidget extends AbstractWidget {
     /** Register a "debug this file" listener (the bound file path). */
     public void onDebugRequest(Consumer<String> listener) { this.debugListener = listener; }
 
+    /** Register a "run to this line" listener (1-based line in the bound file). */
+    public void onRunToCursor(Consumer<Integer> listener) { this.runToCursorListener = listener; }
+
     /** The breakpoint lines (1-based, sorted) currently set on {@code path}. */
     public Set<Integer> breakpointsFor(String path) {
+        Set<Integer> shared = collab == null ? null : collab.breakpoints(path);
+        if (shared != null) return new HashSet<Integer>(shared);
         HashSet<Integer> s = breakpoints.get(path);
         HashSet<Integer> copy = new HashSet<Integer>();
         if (s != null) copy.addAll(s);
@@ -107,7 +132,20 @@ public class CodeEditorWidget extends AbstractWidget {
     public void setDebugLine(String path, int line) {
         this.debugPath = path == null ? "" : path;
         this.debugLine = line;
-        if (line > 0 && !path.isEmpty() && indexOf(path) != -1) openFile(path, nameOf(path));
+        if (line <= 0) this.inlineValues = "";
+        if (line > 0 && !path.isEmpty() && !path.equals(boundPath)) openFile(path, nameOf(path));
+    }
+
+    /** Inline debugger values shown next to the current line ("" clears them). */
+    public void setInlineValues(String path, int line, String text) {
+        this.inlinePath = path == null ? "" : path;
+        this.inlineLine = line;
+        this.inlineValues = text == null ? "" : text;
+    }
+
+    /** Called with an identifier under the mouse; returns the value to show, or null. */
+    public void setHoverEvaluator(java.util.function.Function<String, String> f) {
+        this.hoverEvaluator = f;
     }
 
     /** Clear the current-execution highlight (e.g. the debuggee exited). */
@@ -139,6 +177,10 @@ public class CodeEditorWidget extends AbstractWidget {
         return -1;
     }
 
+    private static int parseIntOr(String s, int fallback) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return fallback; }
+    }
+
     @Override public int row() { return 0; }
     @Override public int col() { return 0; }
     @Override public int width() { return 0; }
@@ -167,15 +209,23 @@ public class CodeEditorWidget extends AbstractWidget {
 
         StringBuilder bpBlob = new StringBuilder();
         if (!boundPath.isEmpty()) {
-            HashSet<Integer> bps = breakpoints.get(boundPath);
-            if (bps != null) {
-                List<Integer> sorted = new ArrayList<Integer>();
-                sorted.addAll(bps);
-                Collections.sort(sorted);
-                for (int ln : sorted) bpBlob.append(ln).append(';');
+            String sharedBlob = collab.breakpointBlob(boundPath);
+            if (sharedBlob != null) {
+                bpBlob.append(sharedBlob);
+            } else {
+                Set<Integer> shared = collab.breakpoints(boundPath);
+                Set<Integer> keys = shared != null ? shared : breakpoints.get(boundPath);
+                if (keys != null) {
+                    List<Integer> sorted = new ArrayList<Integer>(keys);
+                    Collections.sort(sorted);
+                    for (int ln : sorted) bpBlob.append(ln).append(';');
+                }
             }
         }
         int dbgLine = (!debugPath.isEmpty() && debugPath.equals(boundPath)) ? debugLine : -1;
+        String inl = "";
+        if (dbgLine > 0 && inlineLine == dbgLine && inlinePath.equals(boundPath)) inl = inlineValues;
+        String tip = System.currentTimeMillis() < debugTipUntil ? debugTip : "";
 
         return "codeeditor id=" + id + " lang=" + Wire.encode(lang)
                 + " filename=" + Wire.encode(boundPath.isEmpty() ? "untitled" : boundName)
@@ -189,6 +239,10 @@ public class CodeEditorWidget extends AbstractWidget {
                 + " blamelines=" + Wire.encode(blameLines)
                 + " breakpoints=" + Wire.encode(bpBlob.toString())
                 + " debugline=" + dbgLine
+                + " inlinevals=" + Wire.encode(inl)
+                + " debugtip=" + Wire.encode(tip)
+                + " debugtipline=" + (tip.isEmpty() ? -1 : debugTipLine)
+                + " debugtipcol=" + (tip.isEmpty() ? -1 : debugTipCol)
                 + " jump=" + jump
                 + " style=" + encodeStyles();
     }
@@ -227,10 +281,39 @@ public class CodeEditorWidget extends AbstractWidget {
                 int line;
                 try { line = Integer.parseInt(value.trim()); } catch (NumberFormatException e) { break; }
                 if (line <= 0) break;
+                if (collab.toggleBreakpoint(boundPath, line)) {
+                    if (breakpointListener != null) breakpointListener.accept(boundPath, line);
+                    break;
+                }
                 HashSet<Integer> bps = breakpoints.get(boundPath);
                 if (bps == null) { bps = new HashSet<>(); breakpoints.put(boundPath, bps); }
                 if (!bps.remove(line)) bps.add(line);
                 if (breakpointListener != null) breakpointListener.accept(boundPath, line);
+                break;
+            }
+            case "runtocursor": {
+                int line;
+                try { line = Integer.parseInt(value.trim()); } catch (NumberFormatException e) { break; }
+                if (line > 0 && runToCursorListener != null) runToCursorListener.accept(line);
+                break;
+            }
+            case "hover": {
+                if (hoverEvaluator == null || value == null || value.isEmpty()) break;
+                String[] parts = value.split("\u0001", -1);
+                String word = parts.length > 0 ? parts[0] : "";
+                int line = parts.length > 1 ? parseIntOr(parts[1], -1) : -1;
+                int col = parts.length > 2 ? parseIntOr(parts[2], -1) : -1;
+                if (word.isEmpty()) break;
+                String result = hoverEvaluator.apply(word);
+                if (result == null) {
+                    debugTip = "";
+                    debugTipUntil = 0;
+                } else {
+                    debugTip = word + " = " + result;
+                    debugTipLine = line;
+                    debugTipCol = col;
+                    debugTipUntil = System.currentTimeMillis() + 8000;
+                }
                 break;
             }
             case "switchtab": {
