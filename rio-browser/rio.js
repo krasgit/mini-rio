@@ -2829,6 +2829,15 @@
         btn.textContent = actLabel;
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
+          // "copy" is a client-side action: the clipboard lives in the browser,
+          // so the server only declares the button and never sees the click.
+          if (actOp === "copy") {
+            const labelEl = row.querySelector(".rw-actionlist-label");
+            const text = (labelEl ? labelEl.textContent : row.textContent)
+              .replace(/^\s+/, "").replace(/^[▸▾]\s+/, "");
+            copyText(text);
+            return;
+          }
           const doSend = () => {
             send("ACTION id=" + w.id + " widget=" + wid + " op=itemaction value=" + encodeURIComponent(value + "\u0002" + actOp));
           };

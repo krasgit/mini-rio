@@ -112,10 +112,13 @@ public class DebuggerView implements View {
     private TextField logField;
     private TextField watchField;
     private TextField stdinField;
+    private TextField gdbField;
     private TextField editValueField;
     private TextField argsField;
     private TextField envField;
     private TextField cwdField;
+    private TextField consoleFilterField;
+    private volatile String consoleFilter = "";
     private Button runBtn;
     private Button stepBtn;
     private Button nextBtn;
@@ -267,10 +270,21 @@ public class DebuggerView implements View {
         logField = new TextField(0, 0, 30);
         watchField = new TextField(0, 0, 30);
         stdinField = new TextField(0, 0, 30);
+        gdbField = new TextField(0, 0, 30);
         editValueField = new TextField(0, 0, 30);
         argsField = new TextField(0, 0, 30);
         envField = new TextField(0, 0, 30);
         cwdField = new TextField(0, 0, 30);
+        consoleFilterField = new TextField(0, 0, 24) {
+            @Override public void onAction(String op, String value) {
+                super.onAction(op, value);
+                if ("change".equals(op)) {
+                    consoleFilter = value;
+                    refreshWidgets();
+                    if (host != null) host.repaint();
+                }
+            }
+        };
 
         watchResult = new Label(0, 0, "");
         bpInfoLabel = new Label(0, 0, "");
@@ -302,6 +316,12 @@ public class DebuggerView implements View {
         stdinRow.add(new Label(0, 0, "stdin:"), 0);
         stdinRow.add(stdinField, 2);
         stdinRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
+
+        Box gdbRow = new Box("row", 6);
+        gdbRow.add(new Label(0, 0, "gdb:"), 0);
+        gdbRow.add(gdbField, 2);
+        gdbRow.add(new Button(0, 0, "Run", this::sendGdbCommand), 0);
+        gdbRow.add(new Label(0, 0, "CLI, or MI with a leading -"), 0);
 
         applySettingsBtn = new Button(0, 0, "Apply", this::applyProgramSettings);
         Box argsRow = new Box("row", 6);
@@ -345,11 +365,16 @@ public class DebuggerView implements View {
         root.add(new Label(0, 0, "call stack (click to select frame):"), 0);
         root.add(stackList, 2);
         root.add(stdinRow, 0);
+        root.add(gdbRow, 0);
         root.add(argsRow, 0);
         root.add(envRow, 0);
         root.add(cwdRow, 0);
         root.add(programInfoLabel, 0);
-        root.add(new Label(0, 0, "console:"), 0);
+        Box consoleRow = new Box("row", 6);
+        consoleRow.add(new Label(0, 0, "console:"), 0);
+        consoleRow.add(consoleFilterField, 2);
+        consoleRow.add(new Label(0, 0, "filter (substring)"), 0);
+        root.add(consoleRow, 0);
         root.add(consoleBlock, 2);
 
         store.addListener(structureListener);
@@ -1499,6 +1524,39 @@ public class DebuggerView implements View {
         }
     }
 
+    /** Raw gdb command box: CLI by default, MI when the line starts with '-'. */
+    private void sendGdbCommand() {
+        String cmd = gdbField == null ? "" : gdbField.value().trim();
+        if (cmd.isEmpty()) return;
+        GdbMi g = gdb;
+        if (g == null || !g.alive()) {
+            appendConsole("[gdb] no live session\n");
+            pushUpdate();
+            return;
+        }
+        gdbField.setValue("");
+        appendConsole("[gdb] > " + cmd + "\n");
+        final boolean mi = cmd.startsWith("-");
+        if (!mi) {
+            // CLI output (and errors) stream back through the console; a request would
+            // block until the next prompt and time out for commands like continue/run.
+            g.send("-interpreter-exec console " + GdbMi.cquote(cmd));
+            return;
+        }
+        runAsync(() -> {
+            GdbMi.Reply r = g.request(cmd, 15000);
+            if (r == null) {
+                appendConsole("[gdb] ! no reply\n");
+            } else if (!r.ok) {
+                appendConsole("[gdb] ! " + orEmpty(r.msg()) + "\n");
+            } else if (r.map != null) {
+                String value = r.map.str("value");
+                if (value != null && !value.isEmpty()) appendConsole("[gdb] = " + value + "\n");
+            }
+            pushUpdate();
+        });
+    }
+
     private void closeStdin() {
         OutputStream out = stdinStream;
         stdinStream = null;
@@ -1626,6 +1684,19 @@ public class DebuggerView implements View {
         pushUpdate();
     }
 
+    /** Display-only console filter: substring, case-insensitive, one line at a time. */
+    private String filteredConsole(String text) {
+        String f = consoleFilter == null ? "" : consoleFilter.trim();
+        if (f.isEmpty()) return text;
+        String needle = f.toLowerCase(Locale.ROOT);
+        StringBuilder out = new StringBuilder();
+        for (String line : text.split("\n", -1)) {
+            if (line.toLowerCase(Locale.ROOT).contains(needle)) out.append(line).append('\n');
+        }
+        if (out.length() == 0) return "(no console lines match \"" + f + "\")\n";
+        return out.toString();
+    }
+
     private void refreshWidgets() {
         boolean stopped = isStopped();
         boolean live = gdb != null && gdb.alive();
@@ -1687,6 +1758,7 @@ public class DebuggerView implements View {
                 for (String expr : watches) {
                     String value = watchValues.getOrDefault(expr, "?");
                     List<String[]> actions = new ArrayList<>();
+                    actions.add(ActionList.Item.action("copy", "copy", ""));
                     if (!watchClass.getOrDefault(expr, "").isEmpty()) {
                         actions.add(ActionList.Item.action("src", "src", ""));
                     }
@@ -1697,7 +1769,9 @@ public class DebuggerView implements View {
             watchList.setItems(items);
         }
         if (consoleBlock != null) {
-            synchronized (console) { consoleBlock.setText(console.toString()); }
+            String text;
+            synchronized (console) { text = console.toString(); }
+            consoleBlock.setText(filteredConsole(text));
         }
         if (catchThrowBtn != null) catchThrowBtn.setLabel(catchThrow ? "Catch throw ✓" : "Catch throw");
         if (catchSignalBtn != null) catchSignalBtn.setLabel(catchSigsegv ? "Catch SIGSEGV ✓" : "Catch SIGSEGV");
@@ -1742,6 +1816,7 @@ public class DebuggerView implements View {
         if (n.editable()) actions.add(ActionList.Item.action("edit", "edit", ""));
         if (!n.className.isEmpty()) actions.add(ActionList.Item.action("src", "src", ""));
         if (n.depth == 0 && !n.expr.isEmpty()) actions.add(ActionList.Item.action("watch", "watch", ""));
+        actions.add(ActionList.Item.action("copy", "copy", ""));
         items.add(new ActionList.Item(n.key, label.toString(), "", "", actions));
         if (n.expanded) {
             if (n.children.isEmpty()) {
@@ -1789,6 +1864,7 @@ public class DebuggerView implements View {
                     "toggle", ""));
             actions.add(ActionList.Item.action("cond", "cond", ""));
             actions.add(ActionList.Item.action("log", "log", ""));
+            actions.add(ActionList.Item.action("copy", "copy", ""));
             actions.add(ActionList.Item.action("del", "remove", "Remove breakpoint?"));
             items.add(new ActionList.Item(bpKey(bp), label.toString(),
                     bp.enabled ? "●" : "○", bp.enabled ? "#e51400" : "#888888", actions));
