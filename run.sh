@@ -23,4 +23,16 @@ elif [ -n "${MINI_HOME:-}" ] && [ -f "${MINI_HOME}/env" ] && [ -z "${RIO_KAVA_JA
   . "$MINI_HOME/env"
 fi
 
-java -cp out rio.server.HttpServer "$PORT" rio-browser "$WORKSPACE" "$PASSCODE" "$WS_LOG"
+# mini-compiler dist is built for Java 17 (class file 61). Prefer Java 17.
+JAVA_BIN="${JAVA_BIN:-}"
+if [ -z "$JAVA_BIN" ]; then
+  if [ -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]; then
+    JAVA_BIN=/usr/lib/jvm/java-17-openjdk-amd64/bin/java
+  elif [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/java" ]; then
+    JAVA_BIN="${JAVA_HOME}/bin/java"
+  else
+    JAVA_BIN=java
+  fi
+fi
+
+exec "$JAVA_BIN" -cp out rio.server.HttpServer "$PORT" rio-browser "$WORKSPACE" "$PASSCODE" "$WS_LOG"
