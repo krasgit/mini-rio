@@ -15,5 +15,8 @@ SRCPATH="rio-core/src:rio-ui/src:rio-apps/src:rio-server/src:vendor/corelib/src"
 SOURCES=$(find rio-core/src rio-ui/src rio-apps/src rio-server/src -name "*.java")
 javac -d out -sourcepath "$SRCPATH" $SOURCES
 
+# gdb helper loaded by the debugger (DebuggerView passes it with gdb's -x).
+cp rio-apps/src/rio/apps/rio_gdb.py out/rio_gdb.py
+
 echo "build ok -> out/"
 echo "run with: ./run.sh [port]"

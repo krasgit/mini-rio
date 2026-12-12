@@ -1054,6 +1054,7 @@
       el._lang = "text"; el._loaded = false; el._marks = {}; el._path = "";
       el._breakpoints = {}; el._bpInfo = {}; el._debugline = -1;
       el._inlinevals = ""; el._debugtip = ""; el._debugtipline = -1; el._debugtipcol = -1;
+      el._readonly = false;
       el._dirty = new Set();
       el._fullText = "";
       el._foldStarts = new Set();
@@ -1872,7 +1873,10 @@
         const item = el._viewItems[viewLine - 1];
         const line = item ? item.line : viewLine;
         const foldNote = el._foldStarts.size ? "  ·  " + el._foldStarts.size + " folded" : "";
-        el._statusLeft.textContent = (el._lang || "text") + (el._path ? "  ·  " + el._path : "") + foldNote;
+        const shownPath = el._path && el._path.startsWith("@external:")
+          ? el._path.slice("@external:".length) : (el._path || "");
+        const roNote = el._readonly ? "  ·  read-only" : "";
+        el._statusLeft.textContent = (el._lang || "text") + (shownPath ? "  ·  " + shownPath : "") + foldNote + roNote;
         const counts = lspDiagCounts(el);
         let right = "Ln " + line + ", Col " + col;
         if (counts.errors) right += "  ·  " + counts.errors + " error" + (counts.errors === 1 ? "" : "s");
@@ -2188,6 +2192,7 @@
       }
 
       ta.addEventListener("input", (e) => {
+        if (el._readonly) return;
         emitChange();
         const data = e.data || "";
         if (data.endsWith(".") || data.endsWith(":")) {
@@ -2217,12 +2222,23 @@
       // Debugger hover: evaluate the identifier under the mouse and show its value.
       let debugHoverTimer = 0;
       let debugHoverKey = "";
-      ta.addEventListener("mousemove", (e) => {
-        if (!el._debugline || el._debugline <= 0) return;
-        if (!document.caretPositionFromPoint) return;
+      function sourcePosFromEvent(e) {
+        if (!document.caretPositionFromPoint) return null;
         const cpos = document.caretPositionFromPoint(e.clientX, e.clientY);
-        if (!cpos || cpos.offsetNode !== ta) return;
-        const spos = viewOffsetToSourcePos(cpos.offset);
+        if (!cpos || cpos.offsetNode !== ta) return null;
+        return viewOffsetToSourcePos(cpos.offset);
+      }
+      function sendDefinition(word, spos) {
+        if (!word || !spos) return;
+        send("ACTION id=" + w.id + " widget=" + wid + " op=definition value=" +
+          encodeURIComponent(word + "\u0001" + spos.line + "\u0001" + spos.col));
+      }
+      ta.addEventListener("mousemove", (e) => {
+        const link = !!(e.ctrlKey || e.metaKey);
+        if (ta.style.cursor !== (link ? "pointer" : "")) ta.style.cursor = link ? "pointer" : "";
+        if (!el._debugline || el._debugline <= 0) return;
+        const spos = sourcePosFromEvent(e);
+        if (!spos) return;
         const lineText = sourceLines()[spos.line - 1] || "";
         const word = wordAt(lineText, spos.col);
         if (!word) {
@@ -2243,6 +2259,17 @@
       ta.addEventListener("mouseleave", () => {
         if (debugHoverTimer) { clearTimeout(debugHoverTimer); debugHoverTimer = 0; }
         debugHoverKey = "";
+        ta.style.cursor = "";
+      });
+      // Ctrl/Cmd+Click on a class name jumps to its declaration (like F12).
+      ta.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
+        const spos = sourcePosFromEvent(e);
+        if (!spos) return;
+        const word = wordAt(sourceLines()[spos.line - 1] || "", spos.col);
+        if (!word) return;
+        e.preventDefault();
+        sendDefinition(word, spos);
       });
       ta.addEventListener("keydown", (e) => {
         const pairs = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'" };
@@ -2250,6 +2277,13 @@
         if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
           e.preventDefault();
           formatCurrent();
+          return;
+        }
+        if (e.key === "F12") {
+          e.preventDefault();
+          const spos = viewOffsetToSourcePos(ta.selectionStart);
+          const word = wordAt(sourceLines()[spos.line - 1] || "", spos.col);
+          sendDefinition(word, spos);
           return;
         }
         // VS Code-style folding. Bracket keys are matched through e.code so
@@ -2337,6 +2371,7 @@
           return;
         }
         if (e.key === "Tab") {
+          if (el._readonly) return;
           e.preventDefault();
           const s = ta.selectionStart, en = ta.selectionEnd;
           ta.value = ta.value.slice(0, s) + "  " + ta.value.slice(en);
@@ -2347,7 +2382,7 @@
           if (el._path) {
             send("ACTION id=" + w.id + " widget=" + wid + " op=save value=" + encodeURIComponent(el._path));
           }
-        } else if (pairs[e.key]) {
+        } else if (!el._readonly && pairs[e.key]) {
           // auto-close: wraps the selection if any, else inserts an empty pair
           e.preventDefault();
           const s = ta.selectionStart, en = ta.selectionEnd;
@@ -2569,6 +2604,14 @@
       el._debugtip = decodeURIComponent(wkv.debugtip || "");
       el._debugtipline = parseInt(wkv.debugtipline, 10) || -1;
       el._debugtipcol = Math.max(0, parseInt(wkv.debugtipcol, 10) || 0);
+      const readOnly = wkv.readonly === "1";
+      if (el._readonly !== readOnly) {
+        el._readonly = readOnly;
+        el._ta.readOnly = readOnly;
+        el.classList.toggle("zed-readonly", readOnly);
+        if (readOnly) el._ta.setAttribute("aria-readonly", "true");
+        else el._ta.removeAttribute("aria-readonly");
+      }
 
       const content = decodeURIComponent(wkv.content || "");
       const pathChanged = el._path !== path;

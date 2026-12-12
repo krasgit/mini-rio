@@ -3,7 +3,11 @@ package rio.apps;
 import rio.ui.Box;
 import rio.ui.CodeEditorWidget;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reusable code-editor view backed by {@link CodeEditorWidget}. It owns the
@@ -12,6 +16,18 @@ import java.util.Map;
  */
 public class EditorView implements View {
 
+    /**
+     * Prefix for a source file that lives outside the workspace (typically a
+     * corelib file opened from the debugger). The editor shows it read-only and
+     * the rest of the app treats the whole string as the tab path.
+     */
+    public static final String EXTERNAL_PREFIX = "@external:";
+
+    /** Resolves an identifier to its declaration for F12 / Ctrl+Click. */
+    public interface DefinitionResolver {
+        ClassSource.Decl resolve(String word, String path, String text);
+    }
+
     private final Collab collab;
     private final Collab.ChangeListener listener;
     private final long sessionId;
@@ -19,6 +35,8 @@ public class EditorView implements View {
 
     private Host host;
     private CodeEditorWidget editor;
+    private DefinitionResolver definitionResolver;
+    private final Map<String, String> externalContent = new ConcurrentHashMap<>();
 
     public EditorView(Collab collab, Collab.ChangeListener listener, long sessionId, String color) {
         this.collab = collab;
@@ -36,10 +54,12 @@ public class EditorView implements View {
 
         CodeEditorWidget.CollabPort port = new CodeEditorWidget.CollabPort() {
             @Override public String getContent(String path) {
+                if (isExternal(path)) return externalText(path);
                 Vfs.Node n = resolve(path);
                 return n == null || n.content == null ? "" : n.content;
             }
             @Override public void setContent(String path, String value) {
+                if (isExternal(path)) return;
                 Vfs.Node n = resolve(path);
                 if (n != null) {
                     n.content = value;
@@ -47,22 +67,24 @@ public class EditorView implements View {
                     collab.broadcastChange(path, listener, host.windowId());
                 }
             }
-            @Override public boolean isDirty(String path) { return collab.isDirty(path); }
+            @Override public boolean isDirty(String path) { return !isExternal(path) && collab.isDirty(path); }
             @Override public void save(String path) {
-                if (!path.isEmpty()) collab.persist(path, getContent(path));
+                if (!path.isEmpty() && !isExternal(path)) collab.persist(path, getContent(path));
             }
             @Override public void discard(String path) {
-                if (!path.isEmpty()) collab.reload(path, listener, host.windowId());
+                if (!path.isEmpty() && !isExternal(path)) collab.reload(path, listener, host.windowId());
             }
             @Override public void subscribe(String path) {
+                if (isExternal(path)) return;
                 collab.subscribe(path, listener, host.windowId(), sessionId, color);
             }
             @Override public void unsubscribe(String path) {
+                if (isExternal(path)) return;
                 collab.unsubscribe(path, listener, host.windowId());
             }
             @Override public String language(String path) { return languageFor(path); }
             @Override public String gutterMarks(String path) {
-                if (collab.root == null) return "";
+                if (collab.root == null || isExternal(path)) return "";
                 String rel = path.startsWith("/") ? path.substring(1) : path;
                 StringBuilder sb = new StringBuilder();
                 for (Map.Entry<Integer, Character> e : GitDiffUtil.gutterMarks(collab.root, rel).entrySet()) {
@@ -71,6 +93,7 @@ public class EditorView implements View {
                 return sb.toString();
             }
             @Override public String viewers(String path) {
+                if (isExternal(path)) return "";
                 StringBuilder sb = new StringBuilder();
                 for (Collab.Viewer v : collab.viewers(path, sessionId)) {
                     sb.append(v.sessionId).append(',').append(v.color).append(';');
@@ -78,20 +101,22 @@ public class EditorView implements View {
                 return sb.toString();
             }
             @Override public String blame(String path) {
-                if (collab.root == null) return "";
+                if (collab.root == null || isExternal(path)) return "";
                 String rel = path.startsWith("/") ? path.substring(1) : path;
                 return GitBlameUtil.blameBlob(collab.root, rel);
             }
             @Override public java.util.Set<Integer> breakpoints(String path) {
-                return BreakpointStore.INSTANCE.lines(path);
+                return isExternal(path) ? java.util.Set.of() : BreakpointStore.INSTANCE.lines(path);
             }
             @Override public String breakpointBlob(String path) {
-                return BreakpointStore.INSTANCE.describeBlob(path);
+                return isExternal(path) ? "" : BreakpointStore.INSTANCE.describeBlob(path);
             }
             @Override public boolean toggleBreakpoint(String path, int line) {
+                if (isExternal(path)) return false;
                 BreakpointStore.INSTANCE.toggle(path, line);
                 return true;
             }
+            @Override public boolean readOnly(String path) { return isExternal(path); }
         };
 
         editor = new CodeEditorWidget(port);
@@ -100,10 +125,18 @@ public class EditorView implements View {
             Vfs.Node n = resolve(path);
             if (n != null && !n.dir) editor.openFile(path, n.name);
         });
+        editor.onDefinitionRequest((word, path, line, col) -> {
+            DefinitionResolver r = definitionResolver;
+            if (r == null || path == null || path.isEmpty()) return;
+            ClassSource.Decl decl = r.resolve(word, path, port.getContent(path));
+            if (decl != null) revealFile(decl.path.toString(), decl.line);
+        });
         root.add(editor, 1);
     }
 
     public CodeEditorWidget editor() { return editor; }
+
+    public void setDefinitionResolver(DefinitionResolver r) { this.definitionResolver = r; }
 
     public String boundPath() { return editor == null ? "" : editor.getBoundPath(); }
 
@@ -131,7 +164,7 @@ public class EditorView implements View {
 
     /** Inline debugger values for a line; "" clears the chip. */
     public void setInlineValues(String path, int line, String text) {
-        if (editor != null) editor.setInlineValues(toVfsPath(path), line, text);
+        if (editor != null) editor.setInlineValues(inlinePath(path), line, text);
     }
 
     /** Route identifier hover to the debugger; the function returns the value or null. */
@@ -147,15 +180,31 @@ public class EditorView implements View {
     public void showDebugStop(String path, int line) {
         if (editor == null) return;
         if (line <= 0 || path == null || !path.endsWith(".java")) { editor.clearDebugLine(); return; }
-        String vfsPath = toVfsPath(path);
+        String vfsPath = inlinePath(path);
+        if (isExternal(vfsPath)) {
+            openExternal(vfsPath, line);
+            editor.setDebugLine(vfsPath, line);
+            return;
+        }
         Vfs.Node n = vfsPath == null ? null : resolve(vfsPath);
-        if (n == null || n.dir) { editor.clearDebugLine(); return; }
+        if (n == null || n.dir) {
+            // A stop inside a corelib method: show the real source read-only.
+            String ext = externalFor(path);
+            if (ext != null) {
+                openExternal(ext, line);
+                editor.setDebugLine(ext, line);
+            } else {
+                editor.clearDebugLine();
+            }
+            return;
+        }
         if (!vfsPath.equals(editor.getBoundPath())) editor.openFile(vfsPath, n.name);
         editor.setDebugLine(vfsPath, line);
     }
 
     /** Map an absolute path under the workspace root (or a relative one) to a Vfs path like "/project/x/src/Main.java". */
     private String toVfsPath(String path) {
+        if (isExternal(path)) return path;
         String p = path.replace('\\', '/');
         if (collab.root != null) {
             String root = collab.root.toAbsolutePath().toString().replace('\\', '/');
@@ -164,6 +213,51 @@ public class EditorView implements View {
             if (p.startsWith(root + "/")) p = p.substring(root.length());
         }
         return p.startsWith("/") ? p : "/" + p;
+    }
+
+    /** Like {@link #toVfsPath} but preserves the read-only external prefix. */
+    private String inlinePath(String path) {
+        if (path == null) return "";
+        String vfs = toVfsPath(path);
+        if (isExternal(vfs)) return vfs;
+        Vfs.Node n = resolve(vfs);
+        if (n != null) return vfs;
+        String ext = externalFor(path);
+        return ext != null ? ext : vfs;
+    }
+
+    public static boolean isExternal(String path) {
+        return path != null && path.startsWith(EXTERNAL_PREFIX);
+    }
+
+    /** Turn a real source path into an external tab path, or null when it is not a file. */
+    private String externalFor(String path) {
+        if (path == null || path.isEmpty()) return null;
+        try {
+            Path p = Path.of(path);
+            if (Files.isRegularFile(p)) return EXTERNAL_PREFIX + p.toAbsolutePath().normalize();
+        } catch (RuntimeException ignored) { }
+        return null;
+    }
+
+    private String externalText(String path) {
+        return externalContent.computeIfAbsent(path, p -> {
+            try {
+                return Files.readString(Path.of(p.substring(EXTERNAL_PREFIX.length())),
+                        StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                return "// cannot read " + p.substring(EXTERNAL_PREFIX.length()) + ": " + e.getMessage() + "\n";
+            }
+        });
+    }
+
+    /** Open a real file outside the workspace as a read-only tab. */
+    private void openExternal(String externalPath, int line) {
+        if (editor == null || !isExternal(externalPath)) return;
+        String disk = externalPath.substring(EXTERNAL_PREFIX.length());
+        String name = disk.substring(Math.max(disk.lastIndexOf('/'), disk.lastIndexOf('\\')) + 1);
+        if (!externalPath.equals(editor.getBoundPath())) editor.openFile(externalPath, name);
+        if (line > 0) editor.jumpToLine(line);
     }
 
     public void onBreakpointToggle(java.util.function.BiConsumer<String, Integer> l) {
@@ -181,12 +275,17 @@ public class EditorView implements View {
     /** Open a workspace-relative or absolute source path at a 1-based line. */
     public void revealFile(String path, int line) {
         if (editor == null || path == null || path.isEmpty()) return;
+        if (isExternal(path)) { openExternal(path, line); return; }
         String vfsPath = toVfsPath(path);
         Vfs.Node n = resolve(vfsPath);
         if (n != null && !n.dir) {
             editor.openFile(vfsPath, n.name);
             if (line > 0) editor.jumpToLine(line);
+            return;
         }
+        // Outside the workspace (e.g. corelib): open the real file read-only.
+        String ext = externalFor(path);
+        if (ext != null) openExternal(ext, line);
     }
 
     @Override

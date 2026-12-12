@@ -143,6 +143,12 @@ public class IdeApp implements App, DomApp {
         s.editor.mount(host);
         s.editor.build(s.editorBox, host);
         s.editor.setHoverEvaluator(expr -> s.debug == null ? null : s.debug.evaluateHover(expr));
+        s.editor.setDefinitionResolver((word, path, text) -> {
+            DebuggerApp.Toolchain tc = toolchain.get();
+            ClassSource cs = new ClassSource(workspaceRoot,
+                    tc == null ? null : tc.corelib, tc == null ? null : tc.kavaRoot);
+            return cs.resolve(word, path, text);
+        });
 
         s.files = new WorkspaceOps(collab, new WorkspaceOps.Reporter() {
             @Override public void info(String text) { host.toast(text, "info"); }

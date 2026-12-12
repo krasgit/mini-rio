@@ -51,6 +51,13 @@ public class CodeEditorWidget extends AbstractWidget {
         default String breakpointBlob(String path) { return null; }
         /** Toggle a breakpoint in the shared store; false means "not handled". */
         default boolean toggleBreakpoint(String path, int line) { return false; }
+        /** True for a read-only buffer (e.g. a corelib source opened from the debugger). */
+        default boolean readOnly(String path) { return false; }
+    }
+
+    /** Resolves the identifier under the caret to a declaration (F12 / Ctrl+Click). */
+    public interface DefinitionListener {
+        void onDefinition(String word, String path, int line, int col);
     }
 
     private static final class Tab {
@@ -87,6 +94,8 @@ public class CodeEditorWidget extends AbstractWidget {
     private Consumer<String> debugListener;
     /** Fired when the user asks to run to a line (1-based) in the bound file. */
     private Consumer<Integer> runToCursorListener;
+    /** Fired for F12 / Ctrl+Click on an identifier in the bound file. */
+    private DefinitionListener definitionListener;
 
     public CodeEditorWidget(CollabPort collab) {
         this.collab = collab;
@@ -117,6 +126,9 @@ public class CodeEditorWidget extends AbstractWidget {
 
     /** Register a "run to this line" listener (1-based line in the bound file). */
     public void onRunToCursor(Consumer<Integer> listener) { this.runToCursorListener = listener; }
+
+    /** Register an F12 / Ctrl+Click declaration listener. */
+    public void onDefinitionRequest(DefinitionListener listener) { this.definitionListener = listener; }
 
     /** The breakpoint lines (1-based, sorted) currently set on {@code path}. */
     public Set<Integer> breakpointsFor(String path) {
@@ -238,6 +250,7 @@ public class CodeEditorWidget extends AbstractWidget {
                 + " blame=" + (blameOn ? "1" : "0")
                 + " blamelines=" + Wire.encode(blameLines)
                 + " breakpoints=" + Wire.encode(bpBlob.toString())
+                + " readonly=" + (collab.readOnly(boundPath) ? "1" : "0")
                 + " debugline=" + dbgLine
                 + " inlinevals=" + Wire.encode(inl)
                 + " debugtip=" + Wire.encode(tip)
@@ -314,6 +327,15 @@ public class CodeEditorWidget extends AbstractWidget {
                     debugTipCol = col;
                     debugTipUntil = System.currentTimeMillis() + 8000;
                 }
+                break;
+            }
+            case "definition": {
+                if (definitionListener == null || value == null || value.isEmpty()) break;
+                String[] parts = value.split("\u0001", -1);
+                String word = parts.length > 0 ? parts[0] : "";
+                int line = parts.length > 1 ? parseIntOr(parts[1], -1) : -1;
+                int col = parts.length > 2 ? parseIntOr(parts[2], -1) : -1;
+                if (!word.isEmpty()) definitionListener.onDefinition(word, boundPath, line, col);
                 break;
             }
             case "switchtab": {

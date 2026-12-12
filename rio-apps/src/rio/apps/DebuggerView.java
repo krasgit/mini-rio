@@ -52,6 +52,8 @@ public class DebuggerView implements View {
     private final Runnable structureListener = this::onBreakpointsChanged;
     private final Runnable stateListener = this::pushUpdate;
 
+    private volatile ClassSource classSource;
+
     private GdbMi gdb;
     private volatile String binaryPath = "";
     private volatile String status = "idle";
@@ -117,6 +119,11 @@ public class DebuggerView implements View {
         this.tc = tc;
         this.projectDir = projectDir;
         this.mainClass = mainClass;
+        this.classSource = newClassSource(projectDir);
+    }
+
+    private ClassSource newClassSource(Path dir) {
+        return new ClassSource(dir, tc == null ? null : tc.corelib, tc == null ? null : tc.kavaRoot);
     }
 
     public void setLineListener(DebuggerApp.LineListener l) { this.lineListener = l; }
@@ -130,6 +137,7 @@ public class DebuggerView implements View {
         stopGdb();
         this.projectDir = dir;
         this.mainClass = main;
+        this.classSource = newClassSource(dir);
         this.binaryPath = "";
         steppingInto = false;
         userFrameBudget = 0;
@@ -203,6 +211,7 @@ public class DebuggerView implements View {
         localsList = new ActionList(0, 0, 70, 7);
         localsList.style("width", "100%").style("height", "auto").style("min-height", "0");
         localsList.onSelect(this::onLocalSelected);
+        localsList.onItemAction(this::onLocalAction);
 
         stackList = new ActionList(0, 0, 70, 5);
         stackList.style("width", "100%").style("height", "auto").style("min-height", "0");
@@ -361,6 +370,13 @@ public class DebuggerView implements View {
             cmd.add("--interpreter=mi2");
             cmd.add("--nx");
             cmd.add("-iex"); cmd.add("set debuginfod enabled off");
+            cmd.add("-iex"); cmd.add("set print elements 0");
+            cmd.add("-iex"); cmd.add("set max-value-size unlimited");
+            String helper = GdbMi.helperPath();
+            if (helper != null && !helper.isEmpty()) {
+                // -x takes the file as its own argv token, so paths with spaces need no quoting.
+                cmd.add("-x"); cmd.add(helper);
+            }
             cmd.add(binary);
             gdb = new GdbMi(cmd, new GdbMi.Listener() {
                 @Override public void onStopped(GdbMi.Stop s) { handleStop(s); }
@@ -533,6 +549,7 @@ public class DebuggerView implements View {
                     : new VarNode(created.name, v.name, created.value, created.type,
                             created.numChild, 0);
             node.key = "v" + (seq++);
+            applyRioInfo(g, node);
             next.add(node);
         }
         GdbMi.Reply tr = g.threadInfo();
@@ -550,10 +567,34 @@ public class DebuggerView implements View {
         pushUpdate();
     }
 
+    /** Replace a raw pointer value with the runtime class/toString-style rendering. */
+    private static void applyRioInfo(GdbMi g, VarNode node) {
+        if (g == null || node == null || !GdbMi.pointerValue(node.value)) return;
+        GdbMi.RioInfo info = g.rioInfo(node.value);
+        if (info == null) return;
+        node.ptr = node.value;
+        node.className = info.className;
+        node.kind = info.kind;
+        node.value = renderInfo(info);
+    }
+
+    private static String renderInfo(GdbMi.RioInfo info) {
+        if (info == null) return "";
+        String rendered = info.rendered.isEmpty() ? "null" : info.rendered;
+        if ("string".equals(info.kind) && !info.className.isEmpty()) {
+            return info.className + " " + rendered;
+        }
+        return rendered;
+    }
+
     private static final class VarNode {
-        final String gdbName, expr, value, type;
+        final String gdbName, expr, type;
         final int numChild, depth;
+        String value;
         String key;
+        String className = "";
+        String kind = "";
+        String ptr = "";
         boolean expanded;
         boolean loaded;
         List<VarNode> children = new ArrayList<>();
@@ -566,12 +607,25 @@ public class DebuggerView implements View {
             this.numChild = numChild;
             this.depth = depth;
         }
+
+        boolean expandable() {
+            return "object".equals(kind) || "array".equals(kind);
+        }
+
+        String displayValue() {
+            if (value == null || value.isEmpty()) return "?";
+            return value;
+        }
     }
 
     private void onLocalSelected(String key) {
         VarNode node;
         synchronized (nodeByKey) { node = nodeByKey.get(key); }
         if (node == null) return;
+        if (node.expandable()) {
+            loadRioChildren(node);
+            return;
+        }
         if (node.numChild <= 0 && node.children.isEmpty()) return;
         if (node.loaded) {
             node.expanded = !node.expanded;
@@ -587,6 +641,7 @@ public class DebuggerView implements View {
             for (GdbMi.VarChild c : GdbMi.varChildrenOf(r)) {
                 VarNode n = new VarNode(c.name, c.exp, c.value, c.type, c.numChild, node.depth + 1);
                 n.key = node.key + "_" + (seq++);
+                applyRioInfo(g, n);
                 kids.add(n);
             }
             node.children = kids;
@@ -595,6 +650,66 @@ public class DebuggerView implements View {
             synchronized (nodeByKey) { for (VarNode n : kids) nodeByKey.put(n.key, n); }
             pushUpdate();
         });
+    }
+
+    /** Expand an object/array through the runtime descriptors instead of gdb's C view. */
+    private void loadRioChildren(VarNode node) {
+        if (node.loaded) {
+            node.expanded = !node.expanded;
+            pushUpdate();
+            return;
+        }
+        GdbMi g = gdb;
+        if (g == null || !g.alive()) return;
+        runAsync(() -> {
+            List<GdbMi.RioField> fields = g.rioFields(node.ptr);
+            List<VarNode> kids = new ArrayList<>();
+            int seq = 0;
+            for (GdbMi.RioField f : fields) {
+                String type = f.type == null ? "" : f.type;
+                String kind = type.startsWith("[") ? "array"
+                        : type.startsWith("L") ? "object"
+                        : "prim";
+                VarNode n = new VarNode("", f.name, f.value, prettyType(type), 0, node.depth + 1);
+                n.key = node.key + "_" + (seq++);
+                n.className = "object".equals(kind) ? f.className : "";
+                n.kind = kind;
+                n.ptr = f.ptr;
+                if ("object".equals(kind) && "java.lang.String".equals(f.className)
+                        && !f.value.isEmpty()) {
+                    n.value = f.className + " " + f.value;
+                }
+                kids.add(n);
+            }
+            node.children = kids;
+            node.loaded = true;
+            node.expanded = true;
+            synchronized (nodeByKey) { for (VarNode n : kids) nodeByKey.put(n.key, n); }
+            pushUpdate();
+        });
+    }
+
+    /** Source declaration of a runtime class, opened in the editor (read-only for corelib). */
+    private void openClassSource(String className) {
+        ClassSource cs = classSource;
+        if (cs == null || className == null || className.isEmpty()) return;
+        ClassSource.Decl decl = cs.resolveClass(className);
+        if (decl == null) {
+            toast("no source found for " + className, "error");
+            appendConsole("[src] no source for " + className + "\n");
+            pushUpdate();
+            return;
+        }
+        appendConsole("[src] " + className + " -> " + decl.path + ":" + decl.line + "\n");
+        if (host != null) host.revealFile(decl.path.toString(), decl.line);
+        pushUpdate();
+    }
+
+    private void onLocalAction(String key, String op) {
+        if (!"src".equals(op)) return;
+        VarNode node;
+        synchronized (nodeByKey) { node = nodeByKey.get(key); }
+        if (node != null) openClassSource(node.className);
     }
 
     private static boolean isUserFrame(GdbMi.Stop s) {
@@ -770,7 +885,15 @@ public class DebuggerView implements View {
         GdbMi g = gdb;
         if (g == null || !g.alive() || !isStopped()) return null;
         GdbMi.Reply r = g.dataEvaluate(expr.trim());
-        return r != null && r.ok ? orEmpty(r.map.str("value")) : null;
+        if (r == null || !r.ok) return null;
+        return displayValue(g, orEmpty(r.map.str("value")));
+    }
+
+    private static String displayValue(GdbMi g, String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (g == null || !GdbMi.pointerValue(raw)) return raw;
+        GdbMi.RioInfo info = g.rioInfo(raw);
+        return info == null ? raw : renderInfo(info);
     }
 
     private void evaluateWatch() {
@@ -783,7 +906,7 @@ public class DebuggerView implements View {
         }
         runAsync(() -> {
             GdbMi.Reply r = g.dataEvaluate(expr);
-            String out = r.ok ? orEmpty(r.map.str("value")) : r.msg();
+            String out = r.ok ? displayValue(g, orEmpty(r.map.str("value"))) : r.msg();
             watchValues.put(expr, out);
             watchResult.setText(expr + " = " + out);
             appendConsole("[eval] " + expr + " = " + out + "\n");
@@ -804,7 +927,7 @@ public class DebuggerView implements View {
         synchronized (watches) { copy = new ArrayList<>(watches); }
         for (String expr : copy) {
             GdbMi.Reply r = g.dataEvaluate(expr);
-            watchValues.put(expr, r.ok ? orEmpty(r.map.str("value")) : r.msg());
+            watchValues.put(expr, r.ok ? displayValue(g, orEmpty(r.map.str("value"))) : r.msg());
         }
     }
 
@@ -988,10 +1111,11 @@ public class DebuggerView implements View {
         StringBuilder sb = new StringBuilder();
         Set<String> seen = new HashSet<>();
         for (VarNode n : roots) {
-            if (n.expr.isEmpty() || n.value.isEmpty() || n.value.length() > 60) continue;
+            String shown = n.displayValue();
+            if (n.expr.isEmpty() || shown.isEmpty() || shown.length() > 80) continue;
             if (!containsWord(lineText, n.expr) || !seen.add(n.expr)) continue;
             if (sb.length() > 0) sb.append("  ·  ");
-            sb.append(n.expr).append(" = ").append(n.value);
+            sb.append(n.expr).append(" = ").append(shown);
         }
         return sb.toString();
     }
@@ -1174,12 +1298,24 @@ public class DebuggerView implements View {
     private void addVarRows(List<ActionList.Item> items, VarNode n) {
         StringBuilder label = new StringBuilder();
         for (int i = 0; i < n.depth; i++) label.append("    ");
-        if (n.numChild > 0 || !n.children.isEmpty()) label.append(n.expanded ? "▾ " : "▸ ");
+        boolean hasKids = n.expandable() || n.numChild > 0 || !n.children.isEmpty();
+        if (hasKids) label.append(n.expanded ? "▾ " : "▸ ");
         else label.append("  ");
-        label.append(n.expr).append(" = ").append(n.value);
-        if (!n.type.isEmpty()) label.append("  (").append(n.type).append(')');
-        items.add(ActionList.Item.plain(n.key, label.toString()));
-        if (n.expanded) for (VarNode c : n.children) addVarRows(items, c);
+        label.append(n.expr).append(" = ").append(n.displayValue());
+        if (!n.type.isEmpty() && n.className.isEmpty() && !"void *".equals(n.type)) {
+            label.append("  (").append(n.type).append(')');
+        }
+        List<String[]> actions = new ArrayList<>();
+        if (!n.className.isEmpty()) actions.add(ActionList.Item.action("src", "src", ""));
+        items.add(new ActionList.Item(n.key, label.toString(), "", "", actions));
+        if (n.expanded) {
+            if (n.children.isEmpty()) {
+                String pad = "    ".repeat(n.depth + 1);
+                items.add(ActionList.Item.plain("", pad + "(no fields)"));
+            } else {
+                for (VarNode c : n.children) addVarRows(items, c);
+            }
+        }
     }
 
     private List<ActionList.Item> stackItems() {
@@ -1287,6 +1423,28 @@ public class DebuggerView implements View {
     }
 
     private static String orEmpty(String s) { return s == null ? "" : s; }
+
+    /** Turn a JVM field descriptor ("I", "[Ljava/lang/String;") into a Java type name. */
+    private static String prettyType(String desc) {
+        if (desc == null || desc.isEmpty()) return "";
+        switch (desc) {
+            case "Z": return "boolean";
+            case "B": return "byte";
+            case "C": return "char";
+            case "S": return "short";
+            case "I": return "int";
+            case "J": return "long";
+            case "F": return "float";
+            case "D": return "double";
+            case "V": return "void";
+            default: break;
+        }
+        if (desc.startsWith("[")) return prettyType(desc.substring(1)) + "[]";
+        if (desc.startsWith("L") && desc.endsWith(";")) {
+            return desc.substring(1, desc.length() - 1).replace('/', '.');
+        }
+        return desc;
+    }
 
     private static void copy(InputStream in, ByteArrayOutputStream out) throws IOException {
         byte[] chunk = new byte[4096];

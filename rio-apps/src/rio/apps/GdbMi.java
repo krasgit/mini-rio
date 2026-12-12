@@ -79,6 +79,30 @@ public final class GdbMi {
         }
     }
 
+    /** A live object rendered by {@code rio_gdb.py}: class name, kind and display text. */
+    public static final class RioInfo {
+        public final String className, kind, rendered;
+        RioInfo(String className, String kind, String rendered) {
+            this.className = className == null ? "" : className;
+            this.kind = kind == null ? "" : kind;
+            this.rendered = rendered == null ? "" : rendered;
+        }
+        public boolean expandable() { return "object".equals(kind) || "array".equals(kind); }
+    }
+
+    /** One child field/element produced by {@code $rio_fields}. */
+    public static final class RioField {
+        public final String name, type, kind, value, ptr, className;
+        RioField(String name, String type, String kind, String value, String ptr, String className) {
+            this.name = name == null ? "" : name;
+            this.type = type == null ? "" : type;
+            this.kind = kind == null ? "" : kind;
+            this.value = value == null ? "" : value;
+            this.ptr = ptr == null ? "" : ptr;
+            this.className = className == null ? "" : className;
+        }
+    }
+
     /** One inferior thread ({@code -thread-info}). */
     public static final class ThreadInfo {
         public final int id, targetId;
@@ -167,6 +191,9 @@ public final class GdbMi {
 
     private final AtomicLong tokenSeq = new AtomicLong();
     private final java.util.Map<Long, Pending> pending = new ConcurrentHashMap<>();
+
+    /** 0 = untested, 1 = helper loaded, -1 = helper missing/unusable. */
+    private volatile int rioHelper = 0;
 
     private static final class Pending {
         final Object lock = new byte[0];
@@ -300,6 +327,84 @@ public final class GdbMi {
     }
     public Reply varUpdate(String name) { return request("-var-update --all-values " + safeName(name), 6000); }
     public Reply varDelete(String name) { return request("-var-delete " + safeName(name), 4000); }
+
+    // ------------------------------------------------------- object rendering
+
+    /** True while a value looks like a raw pointer (the only shape the helper accepts). */
+    public static boolean pointerValue(String value) {
+        return value != null && value.matches("0x[0-9a-fA-F]+");
+    }
+
+    /** A decoded result from a rio helper call, or null when the helper is unavailable. */
+    private String rioEval(String expr) {
+        Reply r = dataEvaluate(expr);
+        if (r == null || !r.ok) {
+            // Only a missing helper disables rendering for good; a bad pointer for
+            // one variable must not turn the feature off for the whole session.
+            String msg = r == null ? "" : r.msg();
+            if (msg.contains("No symbol") || msg.contains("Undefined command")
+                    || msg.contains("not defined")) {
+                rioHelper = -1;
+            }
+            return null;
+        }
+        String raw = r.map.str("value");
+        if (raw == null) return null;
+        String b64 = unquote(raw.trim());
+        try {
+            return new String(java.util.Base64.getDecoder().decode(b64), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Class name, kind (object/array/string/null/unknown) and display text for an object pointer. */
+    public RioInfo rioInfo(String ptr) {
+        if (ptr == null || ptr.isEmpty() || rioHelper < 0) return null;
+        String text = rioEval("$rio_info((void*)" + ptr + ")");
+        if (text == null) return null;
+        rioHelper = 1;
+        String[] parts = text.split("\u0001", -1);
+        if (parts.length < 3) return null;
+        return new RioInfo(parts[0], parts[1], parts[2]);
+    }
+
+    /** Instance fields (objects) or elements (arrays) for an object pointer. */
+    public List<RioField> rioFields(String ptr) {
+        if (ptr == null || ptr.isEmpty() || rioHelper < 0) return new ArrayList<>();
+        String text = rioEval("$rio_fields((void*)" + ptr + ")");
+        if (text == null) return new ArrayList<>();
+        rioHelper = 1;
+        List<RioField> out = new ArrayList<>();
+        if (text.isEmpty() || text.startsWith("[rio error")) return out;
+        for (String row : text.split("\u0002", -1)) {
+            if (row.isEmpty()) continue;
+            String[] c = row.split("\u0001", -1);
+            if (c.length < 6) continue;
+            out.add(new RioField(c[0], c[1], c[2], c[3], c[4], c[5]));
+        }
+        return out;
+    }
+
+    /** The bundled gdb helper, resolved from the class path or a dev tree. */
+    public static String helperPath() {
+        String env = System.getenv("RIO_GDB_HELPER");
+        if (env != null && !env.isEmpty() && java.nio.file.Files.exists(java.nio.file.Path.of(env))) return env;
+        try {
+            java.net.URL location = GdbMi.class.getProtectionDomain().getCodeSource().getLocation();
+            if (location != null) {
+                java.nio.file.Path base = java.nio.file.Path.of(location.toURI());
+                java.nio.file.Path candidate = java.nio.file.Files.isDirectory(base)
+                        ? base.resolve("rio_gdb.py")
+                        : base.getParent() == null ? null : base.getParent().resolve("rio_gdb.py");
+                if (candidate != null && java.nio.file.Files.exists(candidate)) return candidate.toString();
+            }
+        } catch (Exception ignored) { }
+        for (String p : new String[]{"out/rio_gdb.py", "rio-apps/src/rio/apps/rio_gdb.py"}) {
+            if (java.nio.file.Files.exists(java.nio.file.Path.of(p))) return p;
+        }
+        return "";
+    }
 
     // --------------------------------------------------------------- parsing replies
 
