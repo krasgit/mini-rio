@@ -51,6 +51,7 @@ public class DebuggerView implements View {
     private final BreakpointStore store = BreakpointStore.INSTANCE;
     private final Runnable structureListener = this::onBreakpointsChanged;
     private final Runnable stateListener = this::pushUpdate;
+    private final Runnable settingsListener = this::onProgramSettingsChanged;
 
     private volatile ClassSource classSource;
 
@@ -98,6 +99,7 @@ public class DebuggerView implements View {
     private Label bpInfoLabel;
     private Label threadInfoLabel;
     private Label editLabel;
+    private Label programInfoLabel;
     private ActionList localsList;
     private ActionList stackList;
     private ActionList threadList;
@@ -109,6 +111,9 @@ public class DebuggerView implements View {
     private TextField watchField;
     private TextField stdinField;
     private TextField editValueField;
+    private TextField argsField;
+    private TextField envField;
+    private TextField cwdField;
     private Button runBtn;
     private Button stepBtn;
     private Button nextBtn;
@@ -117,6 +122,7 @@ public class DebuggerView implements View {
     private Button stopBtn;
     private Button restartBtn;
     private Button editSetBtn;
+    private Button applySettingsBtn;
     private Button catchThrowBtn;
     private Button catchSignalBtn;
 
@@ -156,6 +162,7 @@ public class DebuggerView implements View {
         threads = new ArrayList<>();
         synchronized (console) { console.setLength(0); }
         clearInline();
+        reloadProgramSettings();
         pushLine("", -1);
         pushUpdate();
     }
@@ -254,11 +261,15 @@ public class DebuggerView implements View {
         watchField = new TextField(0, 0, 30);
         stdinField = new TextField(0, 0, 30);
         editValueField = new TextField(0, 0, 30);
+        argsField = new TextField(0, 0, 30);
+        envField = new TextField(0, 0, 30);
+        cwdField = new TextField(0, 0, 30);
 
         watchResult = new Label(0, 0, "");
         bpInfoLabel = new Label(0, 0, "");
         threadInfoLabel = new Label(0, 0, "");
         editLabel = new Label(0, 0, "set value:");
+        programInfoLabel = new Label(0, 0, "");
 
         Box bpEdit = new Box("row", 6);
         bpEdit.add(new Label(0, 0, "condition:"), 0);
@@ -283,6 +294,20 @@ public class DebuggerView implements View {
         stdinRow.add(new Label(0, 0, "stdin:"), 0);
         stdinRow.add(stdinField, 2);
         stdinRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
+
+        applySettingsBtn = new Button(0, 0, "Apply", this::applyProgramSettings);
+        Box argsRow = new Box("row", 6);
+        argsRow.add(new Label(0, 0, "program args:"), 0);
+        argsRow.add(argsField, 2);
+
+        Box envRow = new Box("row", 6);
+        envRow.add(new Label(0, 0, "env (K=V;K2=V2):"), 0);
+        envRow.add(envField, 2);
+
+        Box cwdRow = new Box("row", 6);
+        cwdRow.add(new Label(0, 0, "cwd (blank = project):"), 0);
+        cwdRow.add(cwdField, 2);
+        cwdRow.add(applySettingsBtn, 0);
 
         editSetBtn = new Button(0, 0, "Set", this::applyValueEdit);
         Box editRow = new Box("row", 6);
@@ -312,11 +337,17 @@ public class DebuggerView implements View {
         root.add(new Label(0, 0, "call stack (click to select frame):"), 0);
         root.add(stackList, 2);
         root.add(stdinRow, 0);
+        root.add(argsRow, 0);
+        root.add(envRow, 0);
+        root.add(cwdRow, 0);
+        root.add(programInfoLabel, 0);
         root.add(new Label(0, 0, "console:"), 0);
         root.add(consoleBlock, 2);
 
         store.addListener(structureListener);
         store.addStateListener(stateListener);
+        DebugSettingsStore.INSTANCE.addListener(settingsListener);
+        reloadProgramSettings();
         refreshWidgets();
     }
 
@@ -329,6 +360,7 @@ public class DebuggerView implements View {
     public void unmount() {
         store.removeListener(structureListener);
         store.removeStateListener(stateListener);
+        DebugSettingsStore.INSTANCE.removeListener(settingsListener);
         stopGdb();
     }
 
@@ -427,11 +459,12 @@ public class DebuggerView implements View {
         gdb.send("-gdb-set mi-async on");
         startedAt = System.currentTimeMillis();
         applyBreakpoints();
+        applyRuntimeSettings(gdb);
         status = "starting";
         if (fifo != null && !fifo.isEmpty()) {
             stdinFifo = fifo;
             openStdinWriter(fifo);
-            gdb.runWithStdin(fifo);
+            gdb.runWithStdin(fifo, programArgs());
         } else {
             gdb.run();
         }
@@ -871,6 +904,149 @@ public class DebuggerView implements View {
             case "D": case "double": return "double";
             default: return "";
         }
+    }
+
+    // ------------------------------------------------------ launch settings
+
+    /** Push the saved args/env/cwd into gdb before {@code -exec-run}. */
+    private void applyRuntimeSettings(GdbMi g) {
+        if (g == null) return;
+        DebugSettingsStore.Settings s = DebugSettingsStore.INSTANCE.get(projectDir, mainClass);
+        if (!s.args.isEmpty()) {
+            // The mini runtime treats options before a bare "--" as its own and hands
+            // everything after it to main(String[]). Insert the separator unless the
+            // user already added one (so runtime options still work: "--gc immix -- x").
+            GdbMi.Reply r = g.request("-exec-arguments " + GdbMi.cquote(programArgs()), 4000);
+            if (r != null && r.ok) appendConsole("[run] args: " + s.args + "\n");
+            else appendConsole("[run] args failed: " + replyError(r) + "\n");
+        }
+        for (String[] kv : envPairs(s.env)) {
+            GdbMi.Reply r = g.request("-interpreter-exec console "
+                    + GdbMi.cquote("set environment " + kv[0] + " " + kv[1]), 4000);
+            if (r != null && r.ok) appendConsole("[run] env " + kv[0] + "=" + kv[1] + "\n");
+            else appendConsole("[run] env " + kv[0] + " failed: " + replyError(r) + "\n");
+        }
+        Path cwd = resolveCwd(s.cwd);
+        if (cwd != null) {
+            GdbMi.Reply r = g.request("-environment-cd " + GdbMi.cquote(cwd.toString()), 4000);
+            if (r != null && r.ok) appendConsole("[run] cwd: " + cwd + "\n");
+            else appendConsole("[run] cwd failed: " + replyError(r) + "\n");
+        }
+    }
+
+    private static String replyError(GdbMi.Reply r) {
+        return r == null ? "gdb unavailable" : orEmpty(r.msg());
+    }
+
+    /** True when the argument string already has the runtime/program "--" split. */
+    private static boolean hasArgSeparator(String raw) {
+        if (raw == null) return false;
+        for (String tok : raw.trim().split("\\s+")) {
+            if ("--".equals(tok)) return true;
+        }
+        return false;
+    }
+
+    /** Command-line argv for the inferior, with the runtime's "--" separator when needed. */
+    private String programArgs() {
+        String raw = DebugSettingsStore.INSTANCE.get(projectDir, mainClass).args;
+        if (raw.isEmpty()) return "";
+        return hasArgSeparator(raw) ? raw : "-- " + raw;
+    }
+
+    private void applyProgramSettings() {
+        if (argsField == null) return;
+        String args = argsField.value().trim();
+        String env = envField.value().trim();
+        String cwd = cwdField.value().trim();
+        DebugSettingsStore.INSTANCE.set(projectDir, mainClass, args, env, cwd);
+        int bad = invalidEnvCount(env);
+        StringBuilder saved = new StringBuilder("[run] settings saved");
+        if (!args.isEmpty()) saved.append("  args=\"").append(args).append('"');
+        saved.append("  env=").append(envPairs(env).size()).append(" var(s)");
+        saved.append("  cwd=").append(cwd.isEmpty() ? "project dir" : cwd).append('\n');
+        appendConsole(saved.toString());
+        if (bad > 0) {
+            appendConsole("[run] " + bad + " invalid env entr" + (bad == 1 ? "y" : "ies")
+                    + " ignored (use K=V;K2=V2)\n");
+        }
+        if (gdb != null && gdb.alive()) {
+            appendConsole("[run] applies on the next Build & Run / Restart\n");
+        }
+        reloadProgramSettings();
+        pushUpdate();
+    }
+
+    private void onProgramSettingsChanged() {
+        reloadProgramSettings();
+        pushUpdate();
+    }
+
+    private void reloadProgramSettings() {
+        DebugSettingsStore.Settings s = DebugSettingsStore.INSTANCE.get(projectDir, mainClass);
+        if (argsField != null) argsField.setValue(s.args);
+        if (envField != null) envField.setValue(s.env);
+        if (cwdField != null) cwdField.setValue(s.cwd);
+        if (programInfoLabel != null) {
+            programInfoLabel.setText("saved  args: " + (s.args.isEmpty() ? "(none)" : s.args)
+                    + "  ·  env: " + envPairs(s.env).size()
+                    + "  ·  cwd: " + (s.cwd.isEmpty() ? "project dir" : s.cwd));
+        }
+    }
+
+    /** "K=V;K2=V2" -> pairs; blank and malformed entries are skipped. */
+    private static List<String[]> envPairs(String raw) {
+        List<String[]> out = new ArrayList<>();
+        if (raw == null) return out;
+        for (String part : raw.split("[;\\n]")) {
+            String p = part.trim();
+            if (p.isEmpty()) continue;
+            int eq = p.indexOf('=');
+            if (eq <= 0) continue;
+            String k = p.substring(0, eq).trim();
+            if (!k.matches("[A-Za-z_][A-Za-z0-9_]*")) continue;
+            out.add(new String[]{k, p.substring(eq + 1).trim()});
+        }
+        return out;
+    }
+
+    private static int invalidEnvCount(String raw) {
+        if (raw == null) return 0;
+        int n = 0;
+        for (String part : raw.split("[;\\n]")) {
+            String p = part.trim();
+            if (p.isEmpty()) continue;
+            int eq = p.indexOf('=');
+            if (eq <= 0) { n++; continue; }
+            String k = p.substring(0, eq).trim();
+            if (!k.matches("[A-Za-z_][A-Za-z0-9_]*")) n++;
+        }
+        return n;
+    }
+
+    /** Blank cwd means the project directory; missing directories fall back there too. */
+    private Path resolveCwd(String raw) {
+        Path base = projectDir;
+        if (base == null) return null;
+        Path baseAbs = base.toAbsolutePath().normalize();
+        String c = raw == null ? "" : raw.trim();
+        Path p = baseAbs;
+        if (!c.isEmpty()) {
+            if (c.equals("~") || c.startsWith("~/")) {
+                c = System.getProperty("user.home", "") + c.substring(1);
+            }
+            try {
+                Path given = Path.of(c);
+                p = (given.isAbsolute() ? given : baseAbs.resolve(given)).toAbsolutePath().normalize();
+            } catch (RuntimeException e) {
+                p = baseAbs;
+            }
+        }
+        if (!Files.isDirectory(p)) {
+            appendConsole("[run] cwd not a directory: " + p + " (using " + baseAbs + ")\n");
+            return baseAbs;
+        }
+        return p;
     }
 
     private static boolean isUserFrame(GdbMi.Stop s) {

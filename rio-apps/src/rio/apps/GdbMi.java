@@ -303,9 +303,12 @@ public final class GdbMi {
 
     public void run()      { send("-exec-run"); }
     /** Run with the inferior's stdin redirected from {@code path} (a fifo, usually). */
-    public void runWithStdin(String path) {
+    public void runWithStdin(String path, String args) {
         String quoted = path.replace("\\", "\\\\").replace("\"", "\\\"");
-        send("-interpreter-exec console " + cquote("run < \"" + quoted + "\""));
+        // CLI "run < file" ignores -exec-arguments, so the arguments go in the
+        // command itself: run -- a b < fifo.
+        String tail = (args == null || args.isEmpty()) ? "" : " " + args;
+        send("-interpreter-exec console " + cquote("run" + tail + " < \"" + quoted + "\""));
     }
     public void cont()     { send("-exec-continue"); }
     public void stepInto() { send("-exec-step"); }
