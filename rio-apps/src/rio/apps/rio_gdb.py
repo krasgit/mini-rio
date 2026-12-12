@@ -6,7 +6,7 @@ functions that MI can evaluate:
 
     $rio_info((void*)p)    -> base64("class\\x01kind\\x01rendered")
     $rio_fields((void*)p)  -> base64(rows), rows are name\\x01type\\x01kind\\x01
-                              value\\x01ptr\\x01class separated by \\x02
+                              value\\x01ptr\\x01class\\x01offset separated by \\x02
     $rio_class((void*)p)   -> base64(class name)
 
 The base64 wrapper keeps control characters and quotes out of gdb's C-string
@@ -306,17 +306,19 @@ class _State(object):
             n = self.u64(obj + 16)
             for i in range(min(int(n), MAX_FIELD_ELEMENTS)):
                 addr = obj + 24 + i * es
+                off = 24 + i * es
                 p = self.u64(addr) if ref else 0
                 if ref:
                     value = self.render_object(p) if p else "null"
                     rows.append("\u0001".join([
                         "[%d]" % i, base, "obj", value,
-                        ("0x%x" % p) if p else "", self.class_name(p) if p else ""]))
+                        ("0x%x" % p) if p else "", self.class_name(p) if p else "",
+                        str(off)]))
                 else:
                     raw = self.read(addr, es)
                     rows.append("\u0001".join([
                         "[%d]" % i, base, "prim",
-                        _scalar_text(base, raw) if raw else "?", "", ""]))
+                        _scalar_text(base, raw) if raw else "?", "", "", str(off)]))
             return "\u0002".join(rows)
         if not desc or desc["name"] == "java.lang.String":
             return ""
@@ -340,10 +342,12 @@ class _State(object):
                     value = self.render_object(p) if p else "null"
                     rows.append("\u0001".join([
                         name, ftype, "obj", value,
-                        ("0x%x" % p) if p else "", self.class_name(p) if p else ""]))
+                        ("0x%x" % p) if p else "", self.class_name(p) if p else "",
+                        str(f["offset"])]))
                 else:
                     value = _field_scalar(self, addr, ftype)
-                    rows.append("\u0001".join([name, ftype, "prim", value, "", ""]))
+                    rows.append("\u0001".join([
+                        name, ftype, "prim", value, "", "", str(f["offset"])]))
         return "\u0002".join(rows)
 
 

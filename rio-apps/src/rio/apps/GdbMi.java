@@ -93,13 +93,17 @@ public final class GdbMi {
     /** One child field/element produced by {@code $rio_fields}. */
     public static final class RioField {
         public final String name, type, kind, value, ptr, className;
-        RioField(String name, String type, String kind, String value, String ptr, String className) {
+        /** Byte offset from the object's start, or -1 when unknown. */
+        public final long offset;
+        RioField(String name, String type, String kind, String value, String ptr, String className,
+                 long offset) {
             this.name = name == null ? "" : name;
             this.type = type == null ? "" : type;
             this.kind = kind == null ? "" : kind;
             this.value = value == null ? "" : value;
             this.ptr = ptr == null ? "" : ptr;
             this.className = className == null ? "" : className;
+            this.offset = offset;
         }
     }
 
@@ -327,6 +331,14 @@ public final class GdbMi {
     }
     public Reply varUpdate(String name) { return request("-var-update --all-values " + safeName(name), 6000); }
     public Reply varDelete(String name) { return request("-var-delete " + safeName(name), 4000); }
+    /** Assign a new value through an existing variable object (type-aware). */
+    public Reply varAssign(String name, String value) {
+        return request("-var-assign " + safeName(name) + " " + cquote(value), 6000);
+    }
+    /** Assign an lvalue expression (for fields/elements not backed by a var object). */
+    public Reply setVar(String expr, String value) {
+        return request("-interpreter-exec console " + cquote("set var " + expr + " = " + value), 6000);
+    }
 
     // ------------------------------------------------------- object rendering
 
@@ -381,7 +393,11 @@ public final class GdbMi {
             if (row.isEmpty()) continue;
             String[] c = row.split("\u0001", -1);
             if (c.length < 6) continue;
-            out.add(new RioField(c[0], c[1], c[2], c[3], c[4], c[5]));
+            long offset = -1;
+            if (c.length >= 7) {
+                try { offset = Long.parseLong(c[6].trim()); } catch (NumberFormatException ignored) { }
+            }
+            out.add(new RioField(c[0], c[1], c[2], c[3], c[4], c[5], offset));
         }
         return out;
     }

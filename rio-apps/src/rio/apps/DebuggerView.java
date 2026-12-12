@@ -83,6 +83,8 @@ public class DebuggerView implements View {
     private final Map<Integer, BreakpointStore.Breakpoint> gdbNumbers = new HashMap<>();
 
     private volatile String selectedBpKey = "";
+    private volatile String selectedLocalKey = "";
+    private volatile String editBaseline = "";
     private volatile boolean catchThrow = false;
     private volatile boolean catchSigsegv = false;
     private volatile int catchThrowNumber = -1;
@@ -95,6 +97,7 @@ public class DebuggerView implements View {
     private Label watchResult;
     private Label bpInfoLabel;
     private Label threadInfoLabel;
+    private Label editLabel;
     private ActionList localsList;
     private ActionList stackList;
     private ActionList threadList;
@@ -105,6 +108,7 @@ public class DebuggerView implements View {
     private TextField logField;
     private TextField watchField;
     private TextField stdinField;
+    private TextField editValueField;
     private Button runBtn;
     private Button stepBtn;
     private Button nextBtn;
@@ -112,6 +116,7 @@ public class DebuggerView implements View {
     private Button pauseBtn;
     private Button stopBtn;
     private Button restartBtn;
+    private Button editSetBtn;
     private Button catchThrowBtn;
     private Button catchSignalBtn;
 
@@ -248,10 +253,12 @@ public class DebuggerView implements View {
         logField = new TextField(0, 0, 30);
         watchField = new TextField(0, 0, 30);
         stdinField = new TextField(0, 0, 30);
+        editValueField = new TextField(0, 0, 30);
 
         watchResult = new Label(0, 0, "");
         bpInfoLabel = new Label(0, 0, "");
         threadInfoLabel = new Label(0, 0, "");
+        editLabel = new Label(0, 0, "set value:");
 
         Box bpEdit = new Box("row", 6);
         bpEdit.add(new Label(0, 0, "condition:"), 0);
@@ -277,6 +284,12 @@ public class DebuggerView implements View {
         stdinRow.add(stdinField, 2);
         stdinRow.add(new Button(0, 0, "Send", this::sendStdin), 0);
 
+        editSetBtn = new Button(0, 0, "Set", this::applyValueEdit);
+        Box editRow = new Box("row", 6);
+        editRow.add(editLabel, 0);
+        editRow.add(editValueField, 2);
+        editRow.add(editSetBtn, 0);
+
         root.add(statusLabel, 0);
         root.add(detailLabel, 0);
         root.add(row1, 0);
@@ -295,6 +308,7 @@ public class DebuggerView implements View {
         root.add(threadList, 1);
         root.add(new Label(0, 0, "locals & arguments (click to expand):"), 0);
         root.add(localsList, 3);
+        root.add(editRow, 0);
         root.add(new Label(0, 0, "call stack (click to select frame):"), 0);
         root.add(stackList, 2);
         root.add(stdinRow, 0);
@@ -534,13 +548,15 @@ public class DebuggerView implements View {
         GdbMi.Reply vr = g.request("-stack-list-variables --all-values", 5000);
         List<GdbMi.Var> roots = GdbMi.varsOf(vr);
         List<VarNode> old;
+        Map<String, VarNode> oldByKey;
         synchronized (nodeByKey) {
             old = new ArrayList<>(rootNodes);
+            oldByKey = new HashMap<>(nodeByKey);
             nodeByKey.clear();
         }
         for (VarNode n : old) if (n.gdbName != null && !n.gdbName.isEmpty()) g.varDelete(n.gdbName);
         List<VarNode> next = new ArrayList<>();
-        int seq = 0;
+        Set<String> used = new HashSet<>();
         for (GdbMi.Var v : roots) {
             GdbMi.Reply cr = g.varCreate("-", -1, v.name);
             GdbMi.Var created = GdbMi.varOf(cr);
@@ -548,16 +564,15 @@ public class DebuggerView implements View {
                     ? new VarNode("", v.name, v.value, v.type, 0, 0)
                     : new VarNode(created.name, v.name, created.value, created.type,
                             created.numChild, 0);
-            node.key = "v" + (seq++);
+            node.key = uniqueKey("v:" + v.name, used);
             applyRioInfo(g, node);
+            restoreState(g, node, oldByKey.get(node.key));
             next.add(node);
         }
         GdbMi.Reply tr = g.threadInfo();
         List<GdbMi.ThreadInfo> ts = GdbMi.threadsOf(tr);
 
-        synchronized (nodeByKey) {
-            for (VarNode n : next) nodeByKey.put(n.key, n);
-        }
+        synchronized (nodeByKey) { indexTree(nodeByKey, next); }
         frames = fs;
         rootNodes = next;
         threads = ts;
@@ -565,6 +580,34 @@ public class DebuggerView implements View {
         String inline = inlineValuesForCard();
         pushInline(inline);
         pushUpdate();
+    }
+
+    /** Give a re-created node the expansion state of its previous incarnation. */
+    private static void restoreState(GdbMi g, VarNode fresh, VarNode old) {
+        if (old == null) return;
+        fresh.expanded = old.expanded;
+        fresh.loaded = old.loaded;
+        if (!fresh.expanded || !fresh.loaded || !fresh.expandable() || fresh.ptr.isEmpty()) return;
+        List<VarNode> kids = buildRioChildren(g, fresh);
+        fresh.children = kids;
+        Map<String, VarNode> oldKids = new HashMap<>();
+        for (VarNode k : old.children) oldKids.put(k.key, k);
+        for (VarNode k : kids) restoreState(g, k, oldKids.get(k.key));
+    }
+
+    private static void indexTree(Map<String, VarNode> map, List<VarNode> nodes) {
+        for (VarNode n : nodes) {
+            map.put(n.key, n);
+            indexTree(map, n.children);
+        }
+    }
+
+    /** Stable keys (by expression path) so refresh keeps the tree open. */
+    private static String uniqueKey(String base, Set<String> used) {
+        String key = base;
+        int n = 2;
+        while (!used.add(key)) key = base + "#" + (n++);
+        return key;
     }
 
     /** Replace a raw pointer value with the runtime class/toString-style rendering. */
@@ -595,6 +638,7 @@ public class DebuggerView implements View {
         String className = "";
         String kind = "";
         String ptr = "";
+        String editExpr = "";
         boolean expanded;
         boolean loaded;
         List<VarNode> children = new ArrayList<>();
@@ -612,6 +656,13 @@ public class DebuggerView implements View {
             return "object".equals(kind) || "array".equals(kind);
         }
 
+        /** Primitive values we can write back through {@code -var-assign} or {@code set var}. */
+        boolean editable() {
+            return className.isEmpty() && !expandable()
+                    && (kind.isEmpty() || "prim".equals(kind))
+                    && (!gdbName.isEmpty() || !editExpr.isEmpty());
+        }
+
         String displayValue() {
             if (value == null || value.isEmpty()) return "?";
             return value;
@@ -622,6 +673,7 @@ public class DebuggerView implements View {
         VarNode node;
         synchronized (nodeByKey) { node = nodeByKey.get(key); }
         if (node == null) return;
+        setEditTarget(node);
         if (node.expandable()) {
             loadRioChildren(node);
             return;
@@ -637,17 +689,19 @@ public class DebuggerView implements View {
         runAsync(() -> {
             GdbMi.Reply r = g.varListChildren(node.gdbName, true);
             List<VarNode> kids = new ArrayList<>();
+            Set<String> used = new HashSet<>();
             int seq = 0;
             for (GdbMi.VarChild c : GdbMi.varChildrenOf(r)) {
                 VarNode n = new VarNode(c.name, c.exp, c.value, c.type, c.numChild, node.depth + 1);
-                n.key = node.key + "_" + (seq++);
+                n.key = uniqueKey(node.key + "/" + (c.exp.isEmpty() ? "#" + seq : c.exp), used);
+                seq++;
                 applyRioInfo(g, n);
                 kids.add(n);
             }
             node.children = kids;
             node.loaded = true;
             node.expanded = true;
-            synchronized (nodeByKey) { for (VarNode n : kids) nodeByKey.put(n.key, n); }
+            synchronized (nodeByKey) { indexTree(nodeByKey, kids); }
             pushUpdate();
         });
     }
@@ -662,31 +716,42 @@ public class DebuggerView implements View {
         GdbMi g = gdb;
         if (g == null || !g.alive()) return;
         runAsync(() -> {
-            List<GdbMi.RioField> fields = g.rioFields(node.ptr);
-            List<VarNode> kids = new ArrayList<>();
-            int seq = 0;
-            for (GdbMi.RioField f : fields) {
-                String type = f.type == null ? "" : f.type;
-                String kind = type.startsWith("[") ? "array"
-                        : type.startsWith("L") ? "object"
-                        : "prim";
-                VarNode n = new VarNode("", f.name, f.value, prettyType(type), 0, node.depth + 1);
-                n.key = node.key + "_" + (seq++);
-                n.className = "object".equals(kind) ? f.className : "";
-                n.kind = kind;
-                n.ptr = f.ptr;
-                if ("object".equals(kind) && "java.lang.String".equals(f.className)
-                        && !f.value.isEmpty()) {
-                    n.value = f.className + " " + f.value;
-                }
-                kids.add(n);
-            }
+            List<VarNode> kids = buildRioChildren(g, node);
             node.children = kids;
             node.loaded = true;
             node.expanded = true;
-            synchronized (nodeByKey) { for (VarNode n : kids) nodeByKey.put(n.key, n); }
+            synchronized (nodeByKey) { indexTree(nodeByKey, kids); }
             pushUpdate();
         });
+    }
+
+    /** Descriptor-driven children; values are fresh, keys stay stable across refreshes. */
+    private static List<VarNode> buildRioChildren(GdbMi g, VarNode parent) {
+        List<VarNode> kids = new ArrayList<>();
+        if (g == null || parent.ptr.isEmpty()) return kids;
+        Set<String> used = new HashSet<>();
+        int seq = 0;
+        for (GdbMi.RioField f : g.rioFields(parent.ptr)) {
+            String type = f.type == null ? "" : f.type;
+            String kind = f.kind.isEmpty()
+                    ? (type.startsWith("[") ? "array" : type.startsWith("L") ? "object" : "prim")
+                    : ("obj".equals(f.kind) ? "object" : f.kind);
+            VarNode n = new VarNode("", f.name, f.value, prettyType(type), 0, parent.depth + 1);
+            n.key = uniqueKey(parent.key + "/" + (f.name.isEmpty() ? "#" + seq : f.name), used);
+            seq++;
+            n.className = "object".equals(kind) ? f.className : "";
+            n.kind = kind;
+            n.ptr = f.ptr;
+            if ("prim".equals(kind) && f.offset >= 0) {
+                n.editExpr = scalarLValue(type, parent.ptr, f.offset);
+            }
+            if ("object".equals(kind) && "java.lang.String".equals(f.className)
+                    && !f.value.isEmpty()) {
+                n.value = f.className + " " + f.value;
+            }
+            kids.add(n);
+        }
+        return kids;
     }
 
     /** Source declaration of a runtime class, opened in the editor (read-only for corelib). */
@@ -706,10 +771,106 @@ public class DebuggerView implements View {
     }
 
     private void onLocalAction(String key, String op) {
-        if (!"src".equals(op)) return;
         VarNode node;
         synchronized (nodeByKey) { node = nodeByKey.get(key); }
-        if (node != null) openClassSource(node.className);
+        if (node == null) return;
+        if ("src".equals(op)) {
+            openClassSource(node.className);
+        } else if ("edit".equals(op)) {
+            setEditTarget(node);
+        }
+    }
+
+    /** Load a local into the inline editor row without expanding it. */
+    private void setEditTarget(VarNode node) {
+        selectedLocalKey = node.key;
+        editBaseline = node.editable() ? node.value : "";
+        if (editLabel != null) {
+            editLabel.setText(node.editable() ? "set " + node.expr + ":" : "not editable: " + node.expr);
+        }
+        if (editValueField != null) {
+            editValueField.setValue(editBaseline);
+        }
+        if (editSetBtn != null) editSetBtn.setEnabled(node.editable());
+    }
+
+    private void applyValueEdit() {
+        String key = selectedLocalKey;
+        VarNode node;
+        synchronized (nodeByKey) { node = nodeByKey.get(key); }
+        if (node == null || !node.editable()) {
+            appendConsole("[assign] select a primitive local first\n");
+            pushUpdate();
+            return;
+        }
+        String raw = editValueField == null ? "" : editValueField.value().trim();
+        if (raw.isEmpty()) {
+            appendConsole("[assign] empty value\n");
+            pushUpdate();
+            return;
+        }
+        GdbMi g = gdb;
+        if (g == null || !g.alive() || !isStopped()) {
+            appendConsole("[assign] not stopped\n");
+            pushUpdate();
+            return;
+        }
+        final String value = gdbLiteral(raw);
+        if (value == null) {
+            appendConsole("[assign] " + node.expr + ": invalid value\n");
+            pushUpdate();
+            return;
+        }
+        final VarNode target = node;
+        runAsync(() -> {
+            GdbMi.Reply r = target.gdbName.isEmpty()
+                    ? g.setVar(target.editExpr, value)
+                    : g.varAssign(target.gdbName, value);
+            if (r == null || !r.ok) {
+                appendConsole("[assign] " + target.expr + ": "
+                        + (r == null ? "gdb unavailable" : orEmpty(r.msg())) + "\n");
+                pushUpdate();
+                return;
+            }
+            appendConsole("[assign] " + target.expr + " = " + value + "\n");
+            editBaseline = value;
+            refreshInspect();
+        });
+    }
+
+    /** C literal for a primitive assignment; accepts true/false, numbers and char literals. */
+    private static String gdbLiteral(String raw) {
+        String v = raw.trim();
+        if ("true".equalsIgnoreCase(v)) return "1";
+        if ("false".equalsIgnoreCase(v)) return "0";
+        if (v.matches("[-+]?(0[xX][0-9a-fA-F]+|\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?|\\.\\d+(?:[eE][-+]?\\d+)?)")) {
+            return v;
+        }
+        if (v.matches("'([^'\\\\]|\\\\.)'")) return v;
+        return null;
+    }
+
+    /** Lvalue for a primitive field/element: *((int*)((char*)0x... + off)). */
+    private static String scalarLValue(String type, String ptr, long offset) {
+        String c = cTypeFor(type);
+        if (c.isEmpty() || ptr == null || ptr.isEmpty() || !GdbMi.pointerValue(ptr)) return "";
+        return "*((" + c + "*)((char*)" + ptr + " + " + offset + "))";
+    }
+
+    /** JVM descriptor or demangled array base -> the matching C type. */
+    private static String cTypeFor(String type) {
+        if (type == null) return "";
+        switch (type) {
+            case "Z": case "boolean": return "unsigned char";
+            case "B": case "byte": return "signed char";
+            case "C": case "char": return "unsigned short";
+            case "S": case "short": return "short";
+            case "I": case "int": return "int";
+            case "J": case "long": return "long long";
+            case "F": case "float": return "float";
+            case "D": case "double": return "double";
+            default: return "";
+        }
     }
 
     private static boolean isUserFrame(GdbMi.Stop s) {
@@ -1227,6 +1388,25 @@ public class DebuggerView implements View {
             localsList.setItems(localItems());
             localsList.setSelected("");
         }
+        if (editValueField != null) {
+            VarNode sel = null;
+            synchronized (nodeByKey) { sel = nodeByKey.get(selectedLocalKey); }
+            if (sel != null && sel.editable()) {
+                // Keep user typing intact; only adopt model changes when the field is clean.
+                if (editValueField.value().equals(editBaseline)) {
+                    editBaseline = sel.value;
+                    editValueField.setValue(sel.value);
+                }
+                if (editLabel != null) editLabel.setText("set " + sel.expr + ":");
+                if (editSetBtn != null) editSetBtn.setEnabled(true);
+            } else {
+                selectedLocalKey = "";
+                editBaseline = "";
+                if (editLabel != null) editLabel.setText("set value:");
+                editValueField.setValue("");
+                if (editSetBtn != null) editSetBtn.setEnabled(false);
+            }
+        }
         if (stackList != null) {
             stackList.setItems(stackItems());
             stackList.setSelected(String.valueOf(selectedFrame));
@@ -1306,6 +1486,7 @@ public class DebuggerView implements View {
             label.append("  (").append(n.type).append(')');
         }
         List<String[]> actions = new ArrayList<>();
+        if (n.editable()) actions.add(ActionList.Item.action("edit", "edit", ""));
         if (!n.className.isEmpty()) actions.add(ActionList.Item.action("src", "src", ""));
         items.add(new ActionList.Item(n.key, label.toString(), "", "", actions));
         if (n.expanded) {
