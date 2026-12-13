@@ -459,6 +459,11 @@ line-alignment — вижда се *че* нещо се е променило, �
 - **Import completion** — в `import ` ред completion-ът предлага пакети и
   типове (`import java.util.Arr` → `java.util.ArrayList`), а accept
   заменя написаното с пълното име.
+- **Quick fixes** — при диагностика в gutter-а има `+`; цък върху него
+  (или десен клик на реда) показва наличните поправки. Освен съществуващите
+  (импорт, липсващ метод/поле/конструктор, getter/setter) сървърът вече
+  предлага и „Add return statement“ за метод с недовършен return път, и
+  „Make 'x' public“ за private member, достъпен от друг тип.
 - **Статус** — в статус бара има chip `LSP` (с версията на сървъра в
   tooltip). Клик върху него рестартира language server-а; при липсващ jar
   chip-ът показва `LSP off`. Rio праща `corelib` пътя като
