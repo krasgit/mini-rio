@@ -2627,6 +2627,52 @@
         });
       }
 
+      function lspCallHierarchy(spos) {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/prepareCallHierarchy", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (prepared) => {
+          const item = (prepared || [])[0];
+          if (!item) {
+            showNav("Call hierarchy", [{ label: "No method or constructor under the cursor" }]);
+            return;
+          }
+          showCallHierarchy(item, "Callers of " + item.name, "incomingCalls", "from");
+        });
+      }
+
+      function showCallHierarchy(item, title, direction, side) {
+        lspRequest("callHierarchy/" + direction, { item }, (result) => {
+          const calls = Array.isArray(result) ? result : [];
+          const rows = calls.map((call) => {
+            const target = call[side] || {};
+            const path = lspPathFromUri(target.uri);
+            const range = target.selectionRange || target.range;
+            const line = range && range.start ? range.start.line + 1 : 0;
+            const count = (call.fromRanges || []).length;
+            return {
+              label: (target.name || "?") + (count > 1 ? "  ×" + count : ""),
+              detail: path.slice(path.lastIndexOf("/") + 1) + ":" + line,
+              run: () => lspReveal(target.uri, range),
+            };
+          });
+          if (!rows.length) {
+            rows.push({ label: "No " + (side === "from" ? "callers" : "callees") + " found" });
+          }
+          const other = side === "from" ? "outgoingCalls" : "incomingCalls";
+          const otherTitle = side === "from"
+            ? "Callees of " + item.name : "Callers of " + item.name;
+          rows.push({
+            label: "↳ " + otherTitle,
+            detail: "",
+            run: () => showCallHierarchy(item, otherTitle,
+              other, side === "from" ? "to" : "from"),
+          });
+          showNav(title + " (" + calls.length + ")", rows);
+        });
+      }
+
       function lspProblems() {
         const items = [];
         lspDiagnostics.forEach((list, uri) => {
@@ -2736,6 +2782,7 @@
       el._lspHighlights = lspHighlights;
       el._lspProblems = lspProblems;
       el._lspOrganizeImports = lspOrganizeImports;
+      el._lspCallHierarchy = lspCallHierarchy;
       el._startRename = startRename;
       el._requestSignatureHelp = requestSignatureHelp;
 
@@ -2825,6 +2872,11 @@
         if (e.key === "F2") {
           e.preventDefault();
           startRename(viewOffsetToSourcePos(ta.selectionStart));
+          return;
+        }
+        if (e.shiftKey && e.altKey && e.code === "KeyH") {
+          e.preventDefault();
+          lspCallHierarchy(viewOffsetToSourcePos(ta.selectionStart));
           return;
         }
         if (e.shiftKey && e.altKey && e.code === "KeyO") {
