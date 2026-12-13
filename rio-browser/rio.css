@@ -600,6 +600,14 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
   pointer-events:auto; cursor:pointer; user-select:none;
 }
 .zed-codelens:hover{ color:#fff; border-color:var(--accent); background:var(--accent-soft); }
+/* LSP parameter-name inlay hints, summarised after the call's line. */
+.zed-inlay-hint{
+  position:absolute; transform:translateY(2px);
+  padding:0 7px; border-radius:9px;
+  background:rgba(48,44,30,.82); color:#c9b98a;
+  font-size:10.5px; line-height:16px; white-space:nowrap;
+  pointer-events:none; user-select:none;
+}
 /* Occurrences of the symbol under the caret (textDocument/documentHighlight). */
 .zed-occ{
   position:absolute; height:20px; border-radius:2px;

@@ -194,7 +194,9 @@
     lspDocs.forEach((doc) => { doc.opened = false; });
     document.querySelectorAll(".zed-editor").forEach((el) => {
       el._codeLenses = [];
+      el._inlayHints = [];
       if (el._renderCodeLenses) el._renderCodeLenses();
+      if (el._renderInlayHints) el._renderInlayHints();
     });
     lspEnsure();
   }
@@ -263,6 +265,7 @@
               publishDiagnostics: { relatedInformation: false },
               semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ["relative"] },
               codeLens: { dynamicRegistration: false },
+              inlayHint: { dynamicRegistration: false },
             },
           },
         },
@@ -338,6 +341,7 @@
     el._diagnostics = lspDiagnostics.get(uri) || [];
     lspSemantic(el);
     lspCodeLens(el);
+    lspInlayHints(el);
   }
 
   // Decode the LSP delta-encoded token stream into line -> [{start, len, type}].
@@ -408,6 +412,42 @@
         if (el._renderCodeLenses) el._renderCodeLenses();
       });
     }, 320);
+  }
+
+  // Inlay hints are parameter names at call sites. Rio keeps the textarea and
+  // highlight layers aligned, so the names are summarised after the line
+  // instead of shifting the code under the caret.
+  function lspInlayHints(el) {
+    if (!el || el._lang !== "java") {
+      if (el) el._inlayHints = [];
+      return;
+    }
+    if (!lspReady || !el._lspUri) {
+      el._inlayHints = [];
+      if (el._renderInlayHints) el._renderInlayHints();
+      return;
+    }
+    if (el._inlayTimer) clearTimeout(el._inlayTimer);
+    el._inlayTimer = setTimeout(() => {
+      el._inlayTimer = 0;
+      const uri = el._lspUri;
+      if (!uri || !lspReady) return;
+      lspRequest("textDocument/inlayHint", {
+        textDocument: { uri },
+        range: { start: { line: 0, character: 0 }, end: { line: 1000000, character: 0 } },
+      }, (result) => {
+        if (el._lspUri !== uri) return;
+        el._inlayHints = Array.isArray(result) ? result : [];
+        if (el._renderInlayHints) el._renderInlayHints();
+      });
+    }, 260);
+  }
+
+  function lspHintLabel(hint) {
+    const label = hint && hint.label;
+    if (typeof label === "string") return label;
+    if (Array.isArray(label)) return label.map((part) => (part && part.value) || "").join("");
+    return "";
   }
 
 
@@ -1211,6 +1251,8 @@
       el._semTimer = 0;
       el._codeLenses = [];
       el._codeTimer = 0;
+      el._inlayHints = [];
+      el._inlayTimer = 0;
       el._lastDebugLine = -1;
       el._chordUntil = 0;
       el._blameOn = false;
@@ -1604,6 +1646,7 @@
         }
         hl.innerHTML = highlightCode(code, el._lang, byViewLine);
         renderCodeLenses();
+        renderInlayHints();
       }
       el._renderHighlight = renderHighlight;
 
@@ -1645,6 +1688,69 @@
         });
       }
       el._renderCodeLenses = renderCodeLenses;
+
+      // Group parameter hints by call and show them after the line as
+      // "callee(name, name)". This keeps the text/textarea layers aligned.
+      function renderInlayHints() {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-inlay-hint").forEach((c) => c.remove());
+        if (!el._inlayHints || !el._inlayHints.length) return;
+        const lines = sourceLines();
+        const byLine = new Map();
+        el._inlayHints.forEach((hint) => {
+          const pos = hint && hint.position;
+          if (!pos) return;
+          const srcLine = pos.line + 1;
+          const list = byLine.get(srcLine);
+          if (list) list.push(hint);
+          else byLine.set(srcLine, [hint]);
+        });
+        const viewIndex = new Map();
+        el._viewItems.forEach((item, idx) => {
+          if (!item.foldStart) viewIndex.set(item.line, idx);
+        });
+        const charW = charWidth();
+        byLine.forEach((list, srcLine) => {
+          const idx = viewIndex.get(srcLine);
+          if (idx === undefined) return;
+          const text = lines[srcLine - 1] || "";
+          const groups = new Map();
+          list.forEach((hint) => {
+            const col = hint.position.character;
+            const paren = text.lastIndexOf("(", Math.max(0, col - 1));
+            let callee = "";
+            if (paren > 0) {
+              const m = /([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(0, paren));
+              if (m) callee = m[1];
+            }
+            const label = lspHintLabel(hint).replace(/:$/, "");
+            if (!label) return;
+            const key = paren + ":" + callee;
+            const group = groups.get(key);
+            if (group) group.labels.push(label);
+            else groups.set(key, { callee, labels: [label] });
+          });
+          if (!groups.size) return;
+          const parts = [];
+          groups.forEach((group) => {
+            const labels = group.labels.join(", ");
+            parts.push(group.callee ? group.callee + "(" + labels + ")" : labels);
+          });
+          if (!parts.length) return;
+          const chip = document.createElement("div");
+          chip.className = "zed-inlay-hint";
+          chip.textContent = "ⓘ " + parts.join("  ·  ");
+          chip.title = "Parameter names from the declaration";
+          chip.dataset.line = String(srcLine);
+          let left = 12 + textWidth(text, charW) + 12;
+          const lens = layer.querySelector('.zed-codelens[data-line="' + srcLine + '"]');
+          if (lens) left = Math.max(left, lens.offsetLeft + lens.offsetWidth + 8);
+          chip.style.top = (PAD_TOP + idx * LINE_HEIGHT + 1) + "px";
+          chip.style.left = left + "px";
+          layer.appendChild(chip);
+        });
+      }
+      el._renderInlayHints = renderInlayHints;
 
       function rebuildView(preserveCaret) {
         const lines = sourceLines();
