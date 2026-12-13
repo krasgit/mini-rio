@@ -2003,12 +2003,44 @@
       function applyCompletion(item) {
         if (!item) return;
         let text = item.insertText || item.label || "";
-        if (item.textEdit && item.textEdit.newText) text = item.textEdit.newText;
+        let range = null;
+        if (item.textEdit) {
+          if (item.textEdit.newText != null) text = item.textEdit.newText;
+          if (item.textEdit.range) range = item.textEdit.range;
+        }
         const start = ta.selectionStart;
         let prefixStart = start;
-        while (prefixStart > 0 && /[A-Za-z0-9_$]/.test(ta.value[prefixStart - 1])) prefixStart--;
-        ta.value = ta.value.slice(0, prefixStart) + text + ta.value.slice(start);
-        ta.selectionStart = ta.selectionEnd = prefixStart + text.length;
+        let rangeEnd = start;
+        if (range) {
+          prefixStart = offsetAt(ta.value, range.start);
+          rangeEnd = offsetAt(ta.value, range.end);
+        } else {
+          while (prefixStart > 0 && /[A-Za-z0-9_$]/.test(ta.value[prefixStart - 1])) prefixStart--;
+        }
+        const original = ta.value;
+        const main = { start: prefixStart, end: rangeEnd, text: text };
+        const additions = [];
+        (item.additionalTextEdits || []).forEach((edit) => {
+          if (!edit || !edit.range) return;
+          additions.push({
+            start: offsetAt(original, edit.range.start),
+            end: offsetAt(original, edit.range.end),
+            text: edit.newText || "",
+          });
+        });
+        const replacements = additions.concat([main]).sort((a, b) => b.start - a.start);
+        let updated = original;
+        replacements.forEach((edit) => {
+          updated = updated.slice(0, edit.start) + edit.text + updated.slice(edit.end);
+        });
+        // Caret goes right after the main insert; any extra edit that lands
+        // before it (e.g. an auto-import at the top of the file) shifts it.
+        let caret = prefixStart + text.length;
+        additions.forEach((edit) => {
+          if (edit.end <= prefixStart) caret += edit.text.length - (edit.end - edit.start);
+        });
+        ta.value = updated;
+        ta.selectionStart = ta.selectionEnd = Math.max(0, Math.min(updated.length, caret));
         hideCompletion();
         emitChange();
       }
