@@ -464,6 +464,19 @@ line-alignment — вижда се *че* нещо се е променило, �
   (импорт, липсващ метод/поле/конструктор, getter/setter) сървърът вече
   предлага и „Add return statement“ за метод с недовършен return път, и
   „Make 'x' public“ за private member, достъпен от друг тип.
+- **Occurrences** — при движение на курсора върху локална променлива, поле
+  или метод се открояват всички техни употреби в текущия файл
+  (`textDocument/documentHighlight`), като записите са с по-силен цвят.
+- **Format** — `Ctrl/Cmd+Shift+F` или `Shift+Alt+F` пуска
+  `textDocument/formatting`; форматирането идва от JDT formatter-а в
+  сървъра (4 интервала), а ако LSP не е налично, остава старият вграден
+  formatter.
+- **Organize imports** — `Shift+Alt+O` подрежда импортите и маха
+  неизползваните (`source.organizeImports`), включително такива, които
+  ECJ вече е маркирал като unused.
+- **Problems** — `Ctrl/Cmd+Shift+M` показва диагностиките от всички
+  отворени файлове в nav панела; клик отива на точния ред. Explorer-ът
+  също слага `●N` / `▲N` до файловете с грешки и предупреждения.
 - **Статус** — в статус бара има chip `LSP` (с версията на сървъра в
   tooltip). Клик върху него рестартира language server-а; при липсващ jar
   chip-ът показва `LSP off`. Rio праща `corelib` пътя като

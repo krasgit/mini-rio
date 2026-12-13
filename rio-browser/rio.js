@@ -252,7 +252,7 @@
               definition: {},
               codeAction: {
                 codeActionLiteralSupport: {
-                  codeActionKind: { valueSet: ["quickfix"] },
+                  codeActionKind: { valueSet: ["quickfix", "source.organizeImports"] },
                 },
               },
               publishDiagnostics: { relatedInformation: false },
@@ -335,6 +335,38 @@
     });
   }
 
+  // Error/warning counts for a VFS path, used by the Explorer badges.
+  function lspDiagBadge(vfsPath) {
+    const uri = lspUriFor(vfsPath);
+    if (!uri) return null;
+    const list = lspDiagnostics.get(uri);
+    if (!list || !list.length) return null;
+    let errors = 0, warnings = 0;
+    list.forEach((d) => {
+      if (d.severity === 1) errors++;
+      else if (d.severity === 2) warnings++;
+    });
+    if (!errors && !warnings) return null;
+    return { errors, warnings };
+  }
+
+  function refreshFileTreeDiagnostics() {
+    document.querySelectorAll(".zed-filetree").forEach((tree) => {
+      tree.querySelectorAll(".row").forEach((row) => {
+        const old = row.querySelector(".ft-diag");
+        if (old) old.remove();
+        if (row._dir || !row._path) return;
+        const badge = lspDiagBadge(row._path);
+        if (!badge) return;
+        const span = document.createElement("span");
+        span.className = "ft-diag " + (badge.errors ? "ft-diag-err" : "ft-diag-warn");
+        span.textContent = badge.errors ? "●" + badge.errors : "▲" + badge.warnings;
+        span.title = badge.errors + " error(s), " + badge.warnings + " warning(s)";
+        row.appendChild(span);
+      });
+    });
+  }
+
   function lspApplyDiagnostics(uri, diagnostics) {
     lspDiagnostics.set(uri, diagnostics);
     document.querySelectorAll(".zed-editor").forEach((el) => {
@@ -344,6 +376,7 @@
         if (el._syncStatus) el._syncStatus();
       }
     });
+    refreshFileTreeDiagnostics();
   }
 
   function lspDiagCounts(el) {
@@ -1980,6 +2013,31 @@
       el._toggleBlame = toggleBlame;
 
       function formatCurrent() {
+        if (lspReady && el._lspUri && el._lang === "java") {
+          lspRequest("textDocument/formatting", {
+            textDocument: { uri: el._lspUri },
+            options: { tabSize: 4, insertSpaces: true },
+          }, (result) => {
+            const edits = Array.isArray(result) ? result : [];
+            if (!edits.length) return;
+            const original = ta.value;
+            const caret = ta.selectionStart;
+            let delta = 0;
+            edits.forEach((edit) => {
+              if (!edit || !edit.range || !edit.range.start) return;
+              const start = offsetAt(original, edit.range.start);
+              if (start >= caret) return;
+              delta += (edit.newText || "").length -
+                (offsetAt(original, edit.range.end) - start);
+            });
+            if (el._foldStarts.size) unfoldAll(false);
+            applyTextEdits(el, edits);
+            const pos = Math.max(0, Math.min(ta.value.length, caret + delta));
+            ta.selectionStart = ta.selectionEnd = pos;
+            revealCaret();
+          });
+          return;
+        }
         if (el._foldStarts.size) unfoldAll(false);
         const formatted = formatCode(ta.value, el._lang);
         if (formatted === ta.value) return;
@@ -2377,8 +2435,17 @@
         }
         syncScroll();
       });
-      ta.addEventListener("keyup", () => { syncStatus(); revealCaret(); });
-      ta.addEventListener("click", () => { syncStatus(); revealCaret(); });
+      ta.addEventListener("keyup", () => {
+        syncStatus();
+        revealCaret();
+        lspHighlights(viewOffsetToSourcePos(ta.selectionStart));
+      });
+      ta.addEventListener("click", () => {
+        syncStatus();
+        revealCaret();
+        lspHighlights(viewOffsetToSourcePos(ta.selectionStart));
+      });
+      ta.addEventListener("blur", clearOccurrences);
 
       // ---- LSP navigation: hover, definition, references, symbols, rename ----
       function lspPathFromUri(uri) {
@@ -2491,6 +2558,96 @@
         });
       }
 
+      function clearOccurrences() {
+        el._occToken = (el._occToken || 0) + 1;
+        if (!el._foldLayer) return;
+        el._foldLayer.querySelectorAll(".zed-occ").forEach((c) => c.remove());
+      }
+      el._clearOccurrences = clearOccurrences;
+
+      // VS Code-style occurrence highlights: every read/write of the symbol
+      // under the caret in the current file.
+      function lspHighlights(spos) {
+        if (!lspReady || !el._lspUri) { clearOccurrences(); return; }
+        if (el._occTimer) clearTimeout(el._occTimer);
+        const token = (el._occToken = (el._occToken || 0) + 1);
+        el._occTimer = setTimeout(() => {
+          el._occTimer = 0;
+          lspRequest("textDocument/documentHighlight", {
+            textDocument: { uri: el._lspUri },
+            position: { line: spos.line - 1, character: spos.col },
+          }, (result) => {
+            if (token !== el._occToken) return;
+            renderOccurrences(Array.isArray(result) ? result : []);
+          });
+        }, 120);
+      }
+
+      function renderOccurrences(list) {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-occ").forEach((c) => c.remove());
+        if (!list.length) return;
+        const charW = charWidth();
+        const lines = sourceLines();
+        const viewIndex = new Map();
+        el._viewItems.forEach((item, idx) => viewIndex.set(item.line, idx));
+        list.forEach((hl) => {
+          const range = hl && hl.range;
+          if (!range || !range.start) return;
+          for (let line = range.start.line; line <= range.end.line; line++) {
+            const idx = viewIndex.get(line + 1);
+            if (idx === undefined) continue;
+            const text = lines[line] || "";
+            const from = line === range.start.line ? range.start.character : 0;
+            const to = line === range.end.line ? range.end.character : text.length;
+            if (to <= from) continue;
+            const div = document.createElement("div");
+            div.className = "zed-occ" + (hl.kind === 3 ? " write" : "");
+            div.style.top = (PAD_TOP + idx * LINE_HEIGHT + 2) + "px";
+            div.style.left = (12 + textWidth(text.slice(0, from), charW)) + "px";
+            div.style.width = Math.max(2, textWidth(text.slice(from, to), charW)) + "px";
+            layer.appendChild(div);
+          }
+        });
+      }
+
+      function lspOrganizeImports() {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/codeAction", {
+          textDocument: { uri: el._lspUri },
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+          context: { diagnostics: el._diagnostics || [], only: ["source.organizeImports"] },
+        }, (result) => {
+          const action = (result || []).find((a) => a && a.edit);
+          if (!action) {
+            showNav("Organize imports", [{ label: "Imports are already organized" }]);
+            return;
+          }
+          applyWorkspaceEdit(action.edit);
+        });
+      }
+
+      function lspProblems() {
+        const items = [];
+        lspDiagnostics.forEach((list, uri) => {
+          const path = lspPathFromUri(uri);
+          const name = path.slice(path.lastIndexOf("/") + 1);
+          (list || []).forEach((d) => {
+            const line = d.range && d.range.start ? d.range.start.line + 1 : 0;
+            items.push({
+              label: (d.severity === 1 ? "error  " : "warning  ") + name + ":" + line,
+              detail: d.message || "",
+              run: () => lspReveal(uri, d.range),
+            });
+          });
+        });
+        if (!items.length) {
+          showNav("Problems", [{ label: "No problems in the open files" }]);
+          return;
+        }
+        showNav("Problems (" + items.length + ")", items);
+      }
+
       function lspWorkspaceSymbols() {
         if (!lspReady) return;
         showNav("Workspace symbols", [{ label: "Type to search… (Ctrl+T)" }]);
@@ -2576,6 +2733,9 @@
       el._lspReferences = lspReferences;
       el._lspDocumentSymbols = lspDocumentSymbols;
       el._lspWorkspaceSymbols = lspWorkspaceSymbols;
+      el._lspHighlights = lspHighlights;
+      el._lspProblems = lspProblems;
+      el._lspOrganizeImports = lspOrganizeImports;
       el._startRename = startRename;
       el._requestSignatureHelp = requestSignatureHelp;
 
@@ -2665,6 +2825,21 @@
         if (e.key === "F2") {
           e.preventDefault();
           startRename(viewOffsetToSourcePos(ta.selectionStart));
+          return;
+        }
+        if (e.shiftKey && e.altKey && e.code === "KeyO") {
+          e.preventDefault();
+          lspOrganizeImports();
+          return;
+        }
+        if (e.shiftKey && e.altKey && e.code === "KeyF") {
+          e.preventDefault();
+          formatCurrent();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyM") {
+          e.preventDefault();
+          lspProblems();
           return;
         }
         if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyO") {
@@ -3323,6 +3498,16 @@
       row.style.paddingLeft = (10 + ent.depth * 14) + "px";
       const icon = ent.dir ? (el._expanded.has(ent.path) ? "▾ " : "▸ ") : "  ";
       row.textContent = icon + ent.name;
+      if (!ent.dir) {
+        const badge = lspDiagBadge(ent.path);
+        if (badge) {
+          const span = document.createElement("span");
+          span.className = "ft-diag " + (badge.errors ? "ft-diag-err" : "ft-diag-warn");
+          span.textContent = badge.errors ? "●" + badge.errors : "▲" + badge.warnings;
+          span.title = badge.errors + " error(s), " + badge.warnings + " warning(s)";
+          row.appendChild(span);
+        }
+      }
       row.addEventListener("click", (e) => {
         const additive = e.ctrlKey || e.metaKey;
         const range = e.shiftKey;
