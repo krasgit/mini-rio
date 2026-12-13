@@ -192,6 +192,10 @@
     lspDisabled = false;
     lspPending.clear();
     lspDocs.forEach((doc) => { doc.opened = false; });
+    document.querySelectorAll(".zed-editor").forEach((el) => {
+      el._codeLenses = [];
+      if (el._renderCodeLenses) el._renderCodeLenses();
+    });
     lspEnsure();
   }
 
@@ -258,6 +262,7 @@
               },
               publishDiagnostics: { relatedInformation: false },
               semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ["relative"] },
+              codeLens: { dynamicRegistration: false },
             },
           },
         },
@@ -332,6 +337,7 @@
     lspOpenDocument(uri, doc);
     el._diagnostics = lspDiagnostics.get(uri) || [];
     lspSemantic(el);
+    lspCodeLens(el);
   }
 
   // Decode the LSP delta-encoded token stream into line -> [{start, len, type}].
@@ -377,6 +383,31 @@
         if (el._renderHighlight && el._ta) el._renderHighlight(el._ta.value);
       });
     }, 220);
+  }
+
+  // Code lens counts are more expensive on the server, so they are polled a
+  // little less eagerly than semantic tokens.
+  function lspCodeLens(el) {
+    if (!el || el._lang !== "java") {
+      if (el) el._codeLenses = [];
+      return;
+    }
+    if (!lspReady || !el._lspUri) {
+      el._codeLenses = [];
+      if (el._renderCodeLenses) el._renderCodeLenses();
+      return;
+    }
+    if (el._codeTimer) clearTimeout(el._codeTimer);
+    el._codeTimer = setTimeout(() => {
+      el._codeTimer = 0;
+      const uri = el._lspUri;
+      if (!uri || !lspReady) return;
+      lspRequest("textDocument/codeLens", { textDocument: { uri } }, (result) => {
+        if (el._lspUri !== uri) return;
+        el._codeLenses = Array.isArray(result) ? result : [];
+        if (el._renderCodeLenses) el._renderCodeLenses();
+      });
+    }, 320);
   }
 
 
@@ -1178,6 +1209,8 @@
       el._lastViewText = "";
       el._semTokens = null;
       el._semTimer = 0;
+      el._codeLenses = [];
+      el._codeTimer = 0;
       el._lastDebugLine = -1;
       el._chordUntil = 0;
       el._blameOn = false;
@@ -1570,8 +1603,48 @@
           });
         }
         hl.innerHTML = highlightCode(code, el._lang, byViewLine);
+        renderCodeLenses();
       }
       el._renderHighlight = renderHighlight;
+
+      // LSP code lenses sit after the declaration line; clicking one opens the
+      // references panel at that declaration.
+      function renderCodeLenses() {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-codelens").forEach((c) => c.remove());
+        if (!el._codeLenses || !el._codeLenses.length) return;
+        const charW = charWidth();
+        const lines = sourceLines();
+        const viewIndex = new Map();
+        el._viewItems.forEach((item, idx) => {
+          if (!item.foldStart) viewIndex.set(item.line, idx);
+        });
+        el._codeLenses.forEach((lens) => {
+          const start = lens && lens.range && lens.range.start;
+          const title = lens && lens.command && lens.command.title;
+          if (!start || !title) return;
+          const srcLine = start.line + 1;
+          const idx = viewIndex.get(srcLine);
+          if (idx === undefined) return;
+          const text = lines[srcLine - 1] || "";
+          const chip = document.createElement("div");
+          chip.className = "zed-codelens";
+          chip.textContent = title;
+          chip.title = "Show references";
+          chip.dataset.line = String(srcLine);
+          chip.dataset.pos = String(start.character);
+          chip.style.top = (PAD_TOP + idx * LINE_HEIGHT + 1) + "px";
+          chip.style.left = (12 + textWidth(text, charW) + 12) + "px";
+          chip.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+          chip.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (el._lspReferences) el._lspReferences({ line: srcLine, col: start.character });
+          });
+          layer.appendChild(chip);
+        });
+      }
+      el._renderCodeLenses = renderCodeLenses;
 
       function rebuildView(preserveCaret) {
         const lines = sourceLines();
