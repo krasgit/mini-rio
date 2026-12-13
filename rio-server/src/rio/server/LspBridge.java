@@ -10,6 +10,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 
 /**
  * Bridges the browser's WebSocket to a stdio LSP server.
@@ -58,6 +59,7 @@ final class LspBridge {
 
             ProcessBuilder pb = new ProcessBuilder(java, "-jar", jar);
             pb.directory(new java.io.File(workspaceRoot.toString()));
+            applyCorelibEnv(pb.environment());
             process = pb.start();
             lspIn = process.getOutputStream();
 
@@ -184,6 +186,23 @@ final class LspBridge {
         return "java";
     }
 
+    /** mini-lsp reads MINI_CORELIB, else walks up from the workspace looking for corelib. */
+    private static void applyCorelibEnv(Map<String, String> env) {
+        String configured = env.get("MINI_CORELIB");
+        if (configured != null && !configured.isBlank()) return;
+        for (String name : new String[]{"MINI_HOME", "RIO_KAVA_HOME", "KAVA_HOME"}) {
+            String home = env.get(name);
+            if (home == null || home.isBlank()) continue;
+            for (String rel : new String[]{"corelib/src", "corelib"}) {
+                Path path = Paths.get(home, rel);
+                if (Files.isRegularFile(path.resolve("java/lang/String.java"))) {
+                    env.put("MINI_CORELIB", path.toString());
+                    return;
+                }
+            }
+        }
+    }
+
     private static String envFirst(String... names) {
         for (String name : names) {
             String value = System.getenv(name);
@@ -206,9 +225,10 @@ final class LspBridge {
         String configured = firstExisting(envFirst("RIO_LSP_JAR", "MINI_LSP_JAR"));
         if (configured != null) return configured;
 
-        String home = envFirst("RIO_KAVA_HOME", "KAVA_HOME");
+        String home = envFirst("RIO_KAVA_HOME", "MINI_HOME", "KAVA_HOME");
         if (home != null) {
             String jar = firstExisting(
+                    home + "/bin/mini-lsp.jar",
                     home + "/target/lsp-server/mini-lsp.jar",
                     home + "/lsp-server/target/mini-lsp.jar",
                     home + "/lsp-server/target/mini-lsp-0.1.0.jar");
@@ -229,7 +249,9 @@ final class LspBridge {
             String[] fixed = {
                     "lsp-server/target/mini-lsp.jar",
                     "lsp-server/target/mini-lsp-0.1.0.jar",
-                    "target/lsp-server/mini-lsp.jar"
+                    "target/lsp-server/mini-lsp.jar",
+                    "mini-lsp/target/lsp-server/mini-lsp.jar",
+                    "mini-lsp/lsp-server/target/mini-lsp.jar"
             };
             for (String rel : fixed) {
                 Path p = dir.resolve(rel);

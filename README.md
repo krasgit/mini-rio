@@ -629,7 +629,9 @@ Open `http://localhost:8099` and stop with Ctrl+C. Do not expose the server to a
 
 Toolchain notes for the in-app Debug/Run and LSP panels:
 
-- `KAVA_HOME` (or `RIO_KAVA_HOME`) points to a Kava dist; `KAVA_SRC` (or `RIO_KAVA_SRC`) points to a Kava source checkout.
-- Optional overrides: `RIO_KAVA_JAR`, `RIO_KAVA_CORELIB`, `RIO_KAVA_DEPS`, `RIO_LSP_JAR`.
+- `KAVA_HOME` (or `RIO_KAVA_HOME`) points to a Kava dist; `KAVA_SRC` (or `RIO_KAVA_SRC`) points to a Kava source checkout. `MINI_HOME` is also accepted for the dist.
+- Optional overrides: `RIO_KAVA_JAR`, `RIO_KAVA_CORELIB`, `RIO_KAVA_DEPS`, `RIO_LSP_JAR` (or `MINI_LSP_JAR`).
 - Without these, the app still walks up from the workspace looking for the old in-tree `target/compiler/`, `corelib/` and `lsp-server/target/` layout.
+- For LSP completion, build the [mini-lsp](https://github.com/krasgit/mini-lsp) checkout with `mini-mvn`: `MINI_MVN=/path/to/mini-mvn sh "$MINI_MVN" build` inside `mini-lsp/`. This produces `mini-lsp/target/lsp-server/mini-lsp.jar`, which is auto-discovered from a sibling checkout (`../mini-lsp`, or `mini-lsp/` under the workspace). Alternatively place the jar in `$MINI_HOME/bin/mini-lsp.jar` or point `RIO_LSP_JAR` at it.
+- The LSP child gets `MINI_CORELIB` derived from `MINI_HOME`/`RIO_KAVA_HOME`/`KAVA_HOME` (`corelib/src` or `corelib`), so class completion resolves the dist corelib. Set `MINI_CORELIB` explicitly to override.
 - The JVM server needs JDK 17+; `scripts/find-jdk17.sh` is used by the native launcher.
