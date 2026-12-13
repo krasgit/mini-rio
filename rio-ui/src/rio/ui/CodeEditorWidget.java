@@ -96,6 +96,7 @@ public class CodeEditorWidget extends AbstractWidget {
     private Consumer<Integer> runToCursorListener;
     /** Fired for F12 / Ctrl+Click on an identifier in the bound file. */
     private DefinitionListener definitionListener;
+    private BiConsumer<String, Integer> revealListener;
 
     public CodeEditorWidget(CollabPort collab) {
         this.collab = collab;
@@ -129,6 +130,7 @@ public class CodeEditorWidget extends AbstractWidget {
 
     /** Register an F12 / Ctrl+Click declaration listener. */
     public void onDefinitionRequest(DefinitionListener listener) { this.definitionListener = listener; }
+    public void onRevealRequest(BiConsumer<String, Integer> listener) { this.revealListener = listener; }
 
     /** The breakpoint lines (1-based, sorted) currently set on {@code path}. */
     public Set<Integer> breakpointsFor(String path) {
@@ -336,6 +338,14 @@ public class CodeEditorWidget extends AbstractWidget {
                 int line = parts.length > 1 ? parseIntOr(parts[1], -1) : -1;
                 int col = parts.length > 2 ? parseIntOr(parts[2], -1) : -1;
                 if (!word.isEmpty()) definitionListener.onDefinition(word, boundPath, line, col);
+                break;
+            }
+            case "revealfile": {
+                if (revealListener == null || value == null || value.isEmpty()) break;
+                String[] parts = value.split("\t", -1);
+                String path = parts.length > 0 ? parts[0] : "";
+                int line = parts.length > 1 ? parseIntOr(parts[1], 0) : 0;
+                if (!path.isEmpty()) revealListener.accept(path, line);
                 break;
             }
             case "switchtab": {

@@ -148,6 +148,8 @@
      initialize, didOpen/didChange, and publishDiagnostics. */
   let lspWs = null;
   let lspRoot = "";
+  let lspCorelib = "";
+  let lspInfo = null;
   let lspReady = false;
   let lspDisabled = false;
   let lspInitId = 0;
@@ -172,6 +174,20 @@
       lspDocs.forEach((doc) => { doc.opened = false; });
     };
     lspWs.onmessage = (ev) => lspHandle(ev.data);
+  }
+
+  // Drop the current language-server connection and start a fresh one.
+  function lspRestart() {
+    if (lspWs) {
+      try { lspWs.close(); } catch (e) { /* already gone */ }
+    }
+    lspWs = null;
+    lspReady = false;
+    lspRoot = "";
+    lspDisabled = false;
+    lspPending.clear();
+    lspDocs.forEach((doc) => { doc.opened = false; });
+    lspEnsure();
   }
 
   function lspSend(message) {
@@ -204,8 +220,10 @@
 
     if (msg.method === "rio/workspace") {
       lspRoot = (msg.params && msg.params.root) || "";
+      lspCorelib = (msg.params && msg.params.corelib) || "";
       lspReady = false;
       lspInitId = lspNextId++;
+      const options = lspCorelib ? { corelib: lspCorelib } : undefined;
       lspSend({
         jsonrpc: "2.0",
         id: lspInitId,
@@ -213,6 +231,7 @@
         params: {
           processId: null,
           rootUri: fileUri(lspRoot),
+          initializationOptions: options,
           workspaceFolders: [{ uri: fileUri(lspRoot), name: "workspace" }],
           capabilities: {
             workspace: {
@@ -254,9 +273,11 @@
     if (msg.id !== undefined && msg.id !== null) {
       if (msg.id === lspInitId) {
         lspReady = true;
+        lspInfo = (msg.result && msg.result.serverInfo) || null;
         lspNotify("initialized", {});
         lspDocs.forEach((doc, uri) => lspOpenDocument(uri, doc));
         lspScanEditors();
+        document.querySelectorAll(".zed-editor").forEach((e) => { if (e._syncStatus) e._syncStatus(); });
       } else if (lspPending.has(msg.id)) {
         const cb = lspPending.get(msg.id);
         lspPending.delete(msg.id);
@@ -1031,6 +1052,8 @@
         "</div>" +
         '<div class="zed-complete"></div>' +
         '<div class="zed-actions"></div>' +
+        '<div class="zed-nav"></div>' +
+        '<div class="zed-sig"></div>' +
         '<div class="zed-status">' +
           '<span class="zed-status-left"></span>' +
           '<span class="zed-status-right"></span>' +
@@ -1049,6 +1072,10 @@
       el._actionItems = [];
       el._actionIndex = 0;
       el._actionAnchor = null;
+      el._nav = el.querySelector(".zed-nav");
+      el._navItems = [];
+      el._navIndex = 0;
+      el._sig = el.querySelector(".zed-sig");
       el._pendingActionEdits = {};
       el._blameCol = el.querySelector(".zed-blame");
       el._lang = "text"; el._loaded = false; el._marks = {}; el._path = "";
@@ -1877,6 +1904,19 @@
           ? el._path.slice("@external:".length) : (el._path || "");
         const roNote = el._readonly ? "  ·  read-only" : "";
         el._statusLeft.textContent = (el._lang || "text") + (shownPath ? "  ·  " + shownPath : "") + foldNote + roNote;
+        if (el._lang === "java") {
+          const chip = document.createElement("span");
+          chip.className = "zed-lsp-chip";
+          chip.textContent = lspReady ? "LSP" : (lspDisabled ? "LSP off" : "LSP…");
+          const version = lspInfo && lspInfo.version ? " " + lspInfo.version : "";
+          chip.title = (lspInfo ? lspInfo.name + version : "mini-lsp") + " — click to restart";
+          chip.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            lspRestart();
+            chip.textContent = "LSP…";
+          });
+          el._statusLeft.appendChild(chip);
+        }
         const counts = lspDiagCounts(el);
         let right = "Ln " + line + ", Col " + col;
         if (counts.errors) right += "  ·  " + counts.errors + " error" + (counts.errors === 1 ? "" : "s");
@@ -1953,6 +1993,72 @@
       }
       el._hideCompletion = hideCompletion;
 
+      function hideNav() {
+        el._nav.classList.remove("open");
+        el._nav.innerHTML = "";
+        el._navItems = [];
+        el._navIndex = 0;
+      }
+      el._hideNav = hideNav;
+
+      function showNav(title, items) {
+        el._navItems = items || [];
+        el._navIndex = 0;
+        el._nav.innerHTML = "";
+        const head = document.createElement("div");
+        head.className = "zed-nav-title";
+        head.textContent = title || "";
+        el._nav.appendChild(head);
+        el._navItems.forEach((item, i) => {
+          const row = document.createElement("div");
+          row.className = "zed-nav-row" + (i === 0 ? " active" : "");
+          row.textContent = item.label + (item.detail ? "  " + item.detail : "");
+          row.addEventListener("mousedown", (ev) => {
+            ev.preventDefault();
+            hideNav();
+            if (item.run) item.run();
+          });
+          el._nav.appendChild(row);
+        });
+        el._nav.classList.add("open");
+        return el._nav;
+      }
+      el._showNav = showNav;
+
+      function hideSignature() {
+        el._sig.classList.remove("open");
+        el._sig.textContent = "";
+      }
+      el._hideSignature = hideSignature;
+
+      function showSignature(help) {
+        const sigs = (help && help.signatures) || [];
+        if (!sigs.length) { hideSignature(); return; }
+        const active = Math.min(Math.max(help.activeSignature || 0, 0), sigs.length - 1);
+        const info = sigs[active];
+        const params = info.parameters || [];
+        const activeParam = help.activeParameter || 0;
+        el._sig.textContent = info.label || "";
+        // Highlight the active parameter inside the label when possible.
+        if (params[activeParam] && info.label) {
+          const p = params[activeParam].label;
+          const idx = info.label.indexOf(p);
+          if (idx >= 0 && p) {
+            const before = info.label.slice(0, idx);
+            const after = info.label.slice(idx + p.length);
+            el._sig.innerHTML = escapeHtml(before) + '<span class="active">' + escapeHtml(p) + "</span>" + escapeHtml(after);
+          }
+        }
+        const pos = viewOffsetToSourcePos(ta.selectionStart);
+        const idx = el._viewItems.findIndex((it) => it.line === pos.line);
+        const charW = charWidth();
+        const maxLeft = Math.max(0, el.clientWidth - 280);
+        el._sig.style.left = Math.min(maxLeft, 12 + pos.col * charW) + "px";
+        el._sig.style.top = Math.max(0, 32 + (idx < 0 ? 0 : idx) * LINE_HEIGHT + 22 - body.scrollTop) + "px";
+        el._sig.classList.add("open");
+      }
+      el._showSignature = showSignature;
+
       function completionPosition() {
         const pos = viewOffsetToSourcePos(ta.selectionStart);
         return { line: pos.line - 1, character: pos.col };
@@ -1963,6 +2069,21 @@
         const dot = Math.max(before.lastIndexOf("."), before.lastIndexOf(":"));
         if (dot < 0) return false;
         return /^[A-Za-z0-9_$]*$/.test(before.slice(dot + 1));
+      }
+
+      // Inside an import declaration the server offers packages and types.
+      function importContext() {
+        const before = ta.value.substring(0, ta.selectionStart);
+        const lineStart = before.lastIndexOf("\n") + 1;
+        const line = before.slice(lineStart);
+        const trimmed = line.replace(/^\s+/, "");
+        if (!trimmed.startsWith("import")) return false;
+        let rest = trimmed.slice("import".length);
+        if (rest && !/^\s/.test(rest)) return false;
+        rest = rest.replace(/^\s+/, "");
+        if (/^static\s/.test(rest)) rest = rest.replace(/^static\s+/, "");
+        if (!/^[A-Za-z0-9_$.*]*$/.test(rest)) return false;
+        return rest.length >= 2;
       }
 
       function showCompletion(items) {
@@ -2229,10 +2350,14 @@
         const data = e.data || "";
         if (data.endsWith(".") || data.endsWith(":")) {
           requestCompletion();
+        } else if (importContext() && /^[A-Za-z0-9_$.]$/.test(data)) {
+          requestCompletion();
         } else if (el._complete.classList.contains("open")) {
-          if (completionContext()) requestCompletion();
+          if (completionContext() || importContext()) requestCompletion();
           else hideCompletion();
         }
+        if (data.endsWith("(") || data.endsWith(",")) requestSignatureHelp();
+        else if (data.endsWith(")") || data.endsWith(";")) hideSignature();
       });
       // Clicking inside the text lets the textarea place the caret natively,
       // even when blocks above are collapsed. No unfolding on focus/click.
@@ -2251,6 +2376,205 @@
       ta.addEventListener("keyup", () => { syncStatus(); revealCaret(); });
       ta.addEventListener("click", () => { syncStatus(); revealCaret(); });
 
+      // ---- LSP navigation: hover, definition, references, symbols, rename ----
+      function lspPathFromUri(uri) {
+        if (!uri) return "";
+        try {
+          let path = decodeURIComponent(uri.replace(/^file:\/\//, ""));
+          if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+          return path;
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function lspReveal(uri, range) {
+        const path = lspPathFromUri(uri);
+        if (!path) return false;
+        const line = range && range.start ? range.start.line + 1 : 0;
+        send("ACTION id=" + w.id + " widget=" + wid + " op=revealfile value=" +
+          encodeURIComponent(path + "\t" + line));
+        return true;
+      }
+
+      function pickLocation(result) {
+        if (!result) return null;
+        const list = Array.isArray(result) ? result : [result];
+        for (const entry of list) {
+          if (!entry) continue;
+          if (entry.targetUri) {
+            return { uri: entry.targetUri, range: entry.targetSelectionRange || entry.targetRange };
+          }
+          if (entry.uri) return { uri: entry.uri, range: entry.range };
+        }
+        return null;
+      }
+
+      function lspHover(spos, token) {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/hover", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (result) => {
+          if (token !== el._hoverToken) return;
+          if (!result || !result.contents) return;
+          let contents = result.contents;
+          let text = "";
+          if (typeof contents === "string") text = contents;
+          else if (Array.isArray(contents)) text = contents.map((c) => (typeof c === "string" ? c : c.value || "")).join("\n");
+          else text = contents.value || "";
+          text = text.replace(/```[a-zA-Z]*\n?/g, "").replace(/```/g, "").trim();
+          if (!text) return;
+          showLspHover(text, spos, result.range);
+        });
+      }
+
+      function showLspHover(text, spos, range) {
+        const layer = ensureFoldLayer();
+        layer.querySelectorAll(".zed-lsp-hover").forEach((c) => c.remove());
+        let idx = -1;
+        for (let i = 0; i < el._viewItems.length; i++) {
+          if (el._viewItems[i].line === spos.line) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        const charW = charWidth();
+        const chip = document.createElement("div");
+        chip.className = "zed-debugtip zed-lsp-hover";
+        chip.textContent = text.replace(/\s*\n\s*/g, "  ");
+        const maxLeft = Math.max(0, body.clientWidth - 320);
+        chip.style.left = Math.min(maxLeft, 12 + (range ? range.start.character : spos.col) * charW) + "px";
+        chip.style.top = (PAD_TOP + (idx + 1) * LINE_HEIGHT + 2) + "px";
+        layer.appendChild(chip);
+        if (el._lspHoverTimer) clearTimeout(el._lspHoverTimer);
+        el._lspHoverTimer = setTimeout(() => {
+          el._lspHoverTimer = 0;
+          layer.querySelectorAll(".zed-lsp-hover").forEach((c) => c.remove());
+        }, 6000);
+      }
+
+      function lspDefinition(spos) {
+        const lineText = sourceLines()[spos.line - 1] || "";
+        const word = wordAt(lineText, spos.col);
+        if (!lspReady || !el._lspUri) { sendDefinition(word, spos); return; }
+        lspRequest("textDocument/definition", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (result) => {
+          const loc = pickLocation(result);
+          if (!loc || !lspReveal(loc.uri, loc.range)) sendDefinition(word, spos);
+        });
+      }
+
+      function lspReferences(spos) {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/references", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+          context: { includeDeclaration: true },
+        }, (result) => {
+          const list = Array.isArray(result) ? result : [];
+          if (!list.length) { showNav("References", [{ label: "No references found" }]); return; }
+          showNav("References (" + list.length + ")", list.map((loc) => {
+            const path = lspPathFromUri(loc.uri);
+            const line = loc.range && loc.range.start ? loc.range.start.line + 1 : 0;
+            const name = path.slice(path.lastIndexOf("/") + 1);
+            return {
+              label: name + ":" + line,
+              detail: path,
+              run: () => lspReveal(loc.uri, loc.range),
+            };
+          }));
+        });
+      }
+
+      function lspWorkspaceSymbols() {
+        if (!lspReady) return;
+        showNav("Workspace symbols", [{ label: "Type to search… (Ctrl+T)" }]);
+        lspRequest("workspace/symbol", { query: "" }, (result) => {
+          const list = Array.isArray(result) ? result : [];
+          showNav("Workspace symbols (" + list.length + ")", list.map((symbol) => ({
+            label: symbol.name,
+            detail: lspPathFromUri((symbol.location && symbol.location.uri) || ""),
+            run: () => lspReveal((symbol.location && symbol.location.uri) || "",
+              symbol.location && symbol.location.range),
+          })));
+        });
+      }
+
+      function lspDocumentSymbols() {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/documentSymbol", {
+          textDocument: { uri: el._lspUri },
+        }, (result) => {
+          const flat = [];
+          const walk = (items) => (items || []).forEach((item) => {
+            if (!item) return;
+            const range = item.selectionRange || item.range || item.location && item.location.range;
+            flat.push({
+              label: item.name,
+              detail: item.kind !== undefined ? String(item.kind) : "",
+              run: () => lspReveal(el._lspUri, range),
+            });
+            if (item.children) walk(item.children);
+          });
+          walk(result);
+          showNav("Outline (" + flat.length + ")", flat.length ? flat : [{ label: "No symbols" }]);
+        });
+      }
+
+      function requestSignatureHelp() {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/signatureHelp", {
+          textDocument: { uri: el._lspUri },
+          position: { line: viewOffsetToSourcePos(ta.selectionStart).line - 1, character: viewOffsetToSourcePos(ta.selectionStart).col },
+        }, (result) => {
+          if (result && result.signatures && result.signatures.length) showSignature(result);
+          else hideSignature();
+        });
+      }
+
+      function startRename(spos) {
+        if (!lspReady || !el._lspUri || el._readonly) return;
+        lspRequest("textDocument/prepareRename", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (result) => {
+          if (!result) return;
+          const panel = showNav("Rename symbol", []);
+          const input = document.createElement("input");
+          input.className = "zed-nav-input";
+          const lineText = sourceLines()[spos.line - 1] || "";
+          input.value = wordAt(lineText, spos.col);
+          panel.appendChild(input);
+          input.focus();
+          input.select();
+          const commit = () => {
+            const newName = input.value.trim();
+            hideNav();
+            if (!newName) return;
+            lspRequest("textDocument/rename", {
+              textDocument: { uri: el._lspUri },
+              position: { line: spos.line - 1, character: spos.col },
+              newName: newName,
+            }, (edit) => {
+              if (edit) applyWorkspaceEdit(edit);
+            });
+          };
+          input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); commit(); }
+            else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hideNav(); }
+          });
+        });
+      }
+
+      el._lspHover = lspHover;
+      el._lspDefinition = lspDefinition;
+      el._lspReferences = lspReferences;
+      el._lspDocumentSymbols = lspDocumentSymbols;
+      el._lspWorkspaceSymbols = lspWorkspaceSymbols;
+      el._startRename = startRename;
+      el._requestSignatureHelp = requestSignatureHelp;
+
       // Debugger hover: evaluate the identifier under the mouse and show its value.
       let debugHoverTimer = 0;
       let debugHoverKey = "";
@@ -2268,9 +2592,22 @@
       ta.addEventListener("mousemove", (e) => {
         const link = !!(e.ctrlKey || e.metaKey);
         if (ta.style.cursor !== (link ? "pointer" : "")) ta.style.cursor = link ? "pointer" : "";
-        if (!el._debugline || el._debugline <= 0) return;
         const spos = sourcePosFromEvent(e);
         if (!spos) return;
+        const stopped = el._debugline && el._debugline > 0;
+        if (!stopped) {
+          // LSP hover (types/signatures) while the debugger is not suspended.
+          const lineText = sourceLines()[spos.line - 1] || "";
+          const word = wordAt(lineText, spos.col);
+          if (!word) { el._hoverToken = (el._hoverToken || 0) + 1; return; }
+          const key = word + "@" + spos.line + ":" + spos.col;
+          if (key === el._lspHoverKey) return;
+          el._lspHoverKey = key;
+          const token = (el._hoverToken = (el._hoverToken || 0) + 1);
+          if (debugHoverTimer) { clearTimeout(debugHoverTimer); debugHoverTimer = 0; }
+          setTimeout(() => { if (token === el._hoverToken) lspHover(spos, token); }, 320);
+          return;
+        }
         const lineText = sourceLines()[spos.line - 1] || "";
         const word = wordAt(lineText, spos.col);
         if (!word) {
@@ -2291,6 +2628,9 @@
       ta.addEventListener("mouseleave", () => {
         if (debugHoverTimer) { clearTimeout(debugHoverTimer); debugHoverTimer = 0; }
         debugHoverKey = "";
+        el._lspHoverKey = "";
+        if (el._lspHoverTimer) { clearTimeout(el._lspHoverTimer); el._lspHoverTimer = 0; }
+        el.querySelectorAll(".zed-lsp-hover").forEach((c) => c.remove());
         ta.style.cursor = "";
       });
       // Ctrl/Cmd+Click on a class name jumps to its declaration (like F12).
@@ -2301,7 +2641,7 @@
         const word = wordAt(sourceLines()[spos.line - 1] || "", spos.col);
         if (!word) return;
         e.preventDefault();
-        sendDefinition(word, spos);
+        lspDefinition(spos);
       });
       ta.addEventListener("keydown", (e) => {
         const pairs = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'" };
@@ -2311,12 +2651,31 @@
           formatCurrent();
           return;
         }
-        if (e.key === "F12") {
+        if (e.key === "F12" || e.code === "F12") {
           e.preventDefault();
           const spos = viewOffsetToSourcePos(ta.selectionStart);
-          const word = wordAt(sourceLines()[spos.line - 1] || "", spos.col);
-          sendDefinition(word, spos);
+          if (e.shiftKey) lspReferences(spos);
+          else lspDefinition(spos);
           return;
+        }
+        if (e.key === "F2") {
+          e.preventDefault();
+          startRename(viewOffsetToSourcePos(ta.selectionStart));
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyO") {
+          e.preventDefault();
+          lspDocumentSymbols();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === "KeyT") {
+          e.preventDefault();
+          lspWorkspaceSymbols();
+          return;
+        }
+        if (e.key === "Escape") {
+          hideNav();
+          hideSignature();
         }
         // VS Code-style folding. Bracket keys are matched through e.code so
         // they work on non-US layouts (e.g. Bulgarian) too.

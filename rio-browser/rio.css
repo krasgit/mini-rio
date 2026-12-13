@@ -434,6 +434,11 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
   border-top:1px solid var(--border); font-family:var(--mono);
 }
 .zed-status-left{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.zed-lsp-chip{
+  margin-left:8px; padding:0 4px; border:1px solid var(--border-active); border-radius:3px;
+  color:var(--accent); cursor:pointer; font-size:9.5px; letter-spacing:.04em;
+}
+.zed-lsp-chip:hover{ border-color:var(--accent); background:var(--accent-soft); }
 .zed-status-right{ flex-shrink:0; padding-left:12px; }
 /* LSP completion popup, positioned near the caret by rio.js. */
 .zed-complete{
@@ -459,6 +464,37 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 }
 .zed-action-item:hover,
 .zed-action-item.active{ background:var(--accent-soft); color:#fff; }
+/* LSP navigation panel (references, outline, workspace symbols, rename). */
+.zed-nav{
+  position:absolute; z-index:22; display:none; top:8px; right:12px; min-width:260px; max-width:520px;
+  max-height:300px; overflow-y:auto; background:#252526; border:1px solid #454545;
+  box-shadow:0 6px 18px rgba(0,0,0,0.55);
+}
+.zed-nav.open{ display:block; }
+.zed-nav-title{
+  padding:4px 10px; color:#9a9a9a; font-size:10.5px; letter-spacing:.06em; text-transform:uppercase;
+  border-bottom:1px solid #3a3a3a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.zed-nav-row{
+  padding:4px 10px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  color:#d4d4d4; font-size:12px; line-height:18px;
+}
+.zed-nav-row:hover,
+.zed-nav-row.active{ background:var(--accent-soft); color:#fff; }
+.zed-nav-input{
+  margin:6px 10px; width:calc(100% - 20px); box-sizing:border-box; padding:3px 6px;
+  background:#1e1e1e; border:1px solid var(--border-active); color:var(--ink); font-family:var(--mono);
+  font-size:12px;
+}
+/* LSP signature help popup, positioned near the caret by rio.js. */
+.zed-sig{
+  position:absolute; z-index:22; display:none; max-width:520px; padding:4px 10px;
+  background:#252526; border:1px solid #454545; box-shadow:0 4px 14px rgba(0,0,0,0.5);
+  color:#d4d4d4; font-size:12px; line-height:18px; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis;
+}
+.zed-sig.open{ display:block; }
+.zed-sig .active{ color:#fff; font-weight:600; }
 .zed-filetree{
   position:absolute; top:0; left:0; bottom:0; width:190px; overflow:auto;
   background:#1e1e1e; border-right:1px solid var(--border);

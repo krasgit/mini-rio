@@ -131,6 +131,7 @@ public class EditorView implements View {
             ClassSource.Decl decl = r.resolve(word, path, port.getContent(path));
             if (decl != null) revealFile(decl.path.toString(), decl.line);
         });
+        editor.onRevealRequest((path, line) -> revealFile(path, line));
         root.add(editor, 1);
     }
 

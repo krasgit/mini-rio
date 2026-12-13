@@ -63,8 +63,15 @@ final class LspBridge {
             process = pb.start();
             lspIn = process.getOutputStream();
 
-            sendWs("{\"jsonrpc\":\"2.0\",\"method\":\"rio/workspace\",\"params\":{\"root\":\""
-                    + jsonEscape(workspaceRoot.toString()) + "\"}}");
+            // The browser cannot discover these, so it gets them alongside the
+            // workspace root and passes corelib back as initializationOptions.
+            String corelib = pb.environment().get("MINI_CORELIB");
+            String workspaceMessage = "{\"jsonrpc\":\"2.0\",\"method\":\"rio/workspace\",\"params\":{\"root\":\""
+                    + jsonEscape(workspaceRoot.toString()) + "\"";
+            if (corelib != null && !corelib.isBlank()) {
+                workspaceMessage += ",\"corelib\":\"" + jsonEscape(corelib) + "\"";
+            }
+            sendWs(workspaceMessage + "}}");
 
             Thread stderr = new Thread(this::drainStderr);
             stderr.start();
