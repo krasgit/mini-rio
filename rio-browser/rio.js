@@ -157,6 +157,7 @@
   const lspPending = new Map();
   const lspDocs = new Map();        // uri -> {version, text, opened}
   const lspDiagnostics = new Map(); // uri -> diagnostics[]
+  let lspTokenTypes = [];           // semantic token legend, index -> name
 
   function lspEnsure() {
     if (lspDisabled) return;
@@ -256,6 +257,7 @@
                 },
               },
               publishDiagnostics: { relatedInformation: false },
+              semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ["relative"] },
             },
           },
         },
@@ -278,6 +280,8 @@
       if (msg.id === lspInitId) {
         lspReady = true;
         lspInfo = (msg.result && msg.result.serverInfo) || null;
+        const provider = ((msg.result || {}).capabilities || {}).semanticTokensProvider || {};
+        lspTokenTypes = (provider.legend && provider.legend.tokenTypes) || [];
         lspNotify("initialized", {});
         lspDocs.forEach((doc, uri) => lspOpenDocument(uri, doc));
         lspScanEditors();
@@ -327,7 +331,54 @@
     }
     lspOpenDocument(uri, doc);
     el._diagnostics = lspDiagnostics.get(uri) || [];
+    lspSemantic(el);
   }
+
+  // Decode the LSP delta-encoded token stream into line -> [{start, len, type}].
+  function lspDecodeTokens(data) {
+    const map = new Map();
+    let line = 0, character = 0;
+    for (let i = 0; i + 4 < (data || []).length; i += 5) {
+      line += data[i];
+      character = data[i] === 0 ? character + data[i + 1] : data[i + 1];
+      const entry = {
+        start: character,
+        len: data[i + 2],
+        type: lspTokenTypes[data[i + 3]] || "",
+        isStatic: (data[i + 4] & 1) !== 0,
+      };
+      const list = map.get(line + 1);
+      if (list) list.push(entry);
+      else map.set(line + 1, [entry]);
+    }
+    return map;
+  }
+
+  // Ask for semantic tokens after a short pause; the lexer still provides the
+  // base colours, tokens only add accurate identifier kinds on top.
+  function lspSemantic(el) {
+    if (!el || el._lang !== "java") {
+      if (el) el._semTokens = null;
+      return;
+    }
+    if (!lspReady || !el._lspUri) {
+      el._semTokens = null;
+      if (el._renderHighlight && el._ta) el._renderHighlight(el._ta.value);
+      return;
+    }
+    if (el._semTimer) clearTimeout(el._semTimer);
+    el._semTimer = setTimeout(() => {
+      el._semTimer = 0;
+      const uri = el._lspUri;
+      if (!uri || !lspReady) return;
+      lspRequest("textDocument/semanticTokens/full", { textDocument: { uri } }, (result) => {
+        if (el._lspUri !== uri) return;
+        el._semTokens = lspDecodeTokens((result && result.data) || []);
+        if (el._renderHighlight && el._ta) el._renderHighlight(el._ta.value);
+      });
+    }, 220);
+  }
+
 
   function lspScanEditors() {
     document.querySelectorAll(".zed-editor").forEach((el) => {
@@ -1125,6 +1176,8 @@
       el._foldable = new Map();
       el._viewItems = [{ line: 1 }];
       el._lastViewText = "";
+      el._semTokens = null;
+      el._semTimer = 0;
       el._lastDebugLine = -1;
       el._chordUntil = 0;
       el._blameOn = false;
@@ -1505,6 +1558,21 @@
       el._saveFoldsNow = saveFoldsNow;
       el._restoreFolds = restoreFolds;
 
+      // Paint the lexer colours, then overlay LSP semantic token kinds for the
+      // visible lines. Folded lines have no view line, so they are skipped.
+      function renderHighlight(code) {
+        let byViewLine = null;
+        if (el._semTokens && el._semTokens.size) {
+          byViewLine = new Map();
+          el._viewItems.forEach((item, idx) => {
+            const list = el._semTokens.get(item.line);
+            if (list) byViewLine.set(idx + 1, list);
+          });
+        }
+        hl.innerHTML = highlightCode(code, el._lang, byViewLine);
+      }
+      el._renderHighlight = renderHighlight;
+
       function rebuildView(preserveCaret) {
         const lines = sourceLines();
         let caretLine = 1, caretCol = 0;
@@ -1518,7 +1586,7 @@
         const viewLines = items.map((it) => lines[it.line - 1]);
         ta.value = viewLines.join("\n");
         el._lastViewText = ta.value;
-        hl.innerHTML = highlightCode(ta.value, el._lang);
+        renderHighlight(ta.value);
         if (preserveCaret) {
           let off = 0;
           for (let idx = 0; idx < items.length; idx++) {
@@ -1660,7 +1728,7 @@
           // a full re-render is the only way to keep view and source in sync.
           rebuildView(true);
         } else {
-          hl.innerHTML = highlightCode(newView, el._lang);
+          renderHighlight(newView);
           renderFoldChips();
           syncEditorSize();
           syncGutter();
@@ -1977,7 +2045,7 @@
             el._foldable = computeFoldable(el._fullText);
             el._viewItems = el._fullText.split("\n").map((_, idx) => ({ line: idx + 1 }));
             el._lastViewText = ta.value;
-            hl.innerHTML = highlightCode(ta.value, el._lang);
+            renderHighlight(ta.value);
             syncEditorSize();
             syncGutter();
             syncBlame();
@@ -1989,7 +2057,7 @@
           el._foldable = computeFoldable(el._fullText);
           el._viewItems = el._fullText.split("\n").map((_, idx) => ({ line: idx + 1 }));
           el._lastViewText = ta.value;
-          hl.innerHTML = highlightCode(ta.value, el._lang);
+          renderHighlight(ta.value);
           renderFoldChips();
           syncEditorSize();
           syncGutter();
@@ -4296,12 +4364,31 @@
     return out.join("\n") + (hadTrailing ? "\n" : "");
   }
 
-  function highlightCode(code, lang) {
+  function highlightCode(code, lang, lineTokens) {
     const kws = new Set(KEYWORDS[lang] || []);
     const cLike = lang === "c" || lang === "java" || lang === "js";
     let html = "";
     let i = 0;
     const n = code.length;
+    // Line starts are only needed to match semantic tokens to identifiers.
+    const lineStarts = [0];
+    if (lineTokens) {
+      for (let k = 0; k < n; k++) if (code[k] === "\n") lineStarts.push(k + 1);
+    }
+    let lineIdx = 0;
+    const tokenClass = (start, length) => {
+      if (!lineTokens) return "";
+      while (lineIdx + 1 < lineStarts.length && lineStarts[lineIdx + 1] <= start) lineIdx++;
+      const list = lineTokens.get(lineIdx + 1);
+      if (!list) return "";
+      const col = start - lineStarts[lineIdx];
+      for (const token of list) {
+        if (token.start === col && token.len === length && token.type) {
+          return "tok-sem-" + token.type + (token.isStatic ? " tok-sem-static" : "");
+        }
+      }
+      return "";
+    };
     while (i < n) {
       const c = code[i];
       if (cLike && c === "/" && code[i + 1] === "/") {
@@ -4340,7 +4427,9 @@
       if (/[A-Za-z_]/.test(c)) {
         let j = i; while (j < n && /[A-Za-z0-9_]/.test(code[j])) j++;
         const word = code.slice(i, j);
-        if (kws.has(word)) html += '<span class="tok-kw">' + escapeHtml(word) + "</span>";
+        const sem = tokenClass(i, word.length);
+        if (sem) html += '<span class="' + sem + '">' + escapeHtml(word) + "</span>";
+        else if (kws.has(word)) html += '<span class="tok-kw">' + escapeHtml(word) + "</span>";
         else if (code[j] === "(") html += '<span class="tok-fn">' + escapeHtml(word) + "</span>";
         else html += escapeHtml(word);
         i = j; continue;

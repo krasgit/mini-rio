@@ -620,6 +620,13 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 .tok-com{ color:#6a9955; font-style:italic; }
 .tok-fn{ color:#dcdcaa; }
 .tok-pre{ color:#569cd6; }
+/* LSP semantic token kinds (textDocument/semanticTokens). */
+.tok-sem-type, .tok-sem-class, .tok-sem-interface, .tok-sem-enum{ color:#4ec9b0; }
+.tok-sem-enumMember{ color:#4fc1ff; }
+.tok-sem-method, .tok-sem-function{ color:#dcdcaa; }
+.tok-sem-parameter, .tok-sem-variable, .tok-sem-property{ color:#9cdcfe; }
+.tok-sem-namespace{ color:#4ec9b0; }
+.tok-sem-static{ font-style:italic; }
 
 /* ---------------- presence (who else is editing) ---------------- */
 .presence-bar{
