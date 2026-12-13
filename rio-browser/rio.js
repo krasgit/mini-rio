@@ -163,17 +163,21 @@
     if (lspWs && (lspWs.readyState === WebSocket.OPEN || lspWs.readyState === WebSocket.CONNECTING)) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const url = proto + "//" + location.host + "/lsp?pass=" + encodeURIComponent(currentPass);
-    lspWs = new WebSocket(url);
-    lspWs.onopen = () => {};
-    lspWs.onerror = () => {};
-    lspWs.onclose = () => {
+    const socket = new WebSocket(url);
+    lspWs = socket;
+    socket.onopen = () => {};
+    socket.onerror = () => {};
+    socket.onclose = () => {
+      // A restart may already have replaced this socket; its close event must
+      // not clear the globals of the fresh connection.
+      if (lspWs !== socket) return;
       lspWs = null;
       lspReady = false;
       lspRoot = "";
       lspPending.clear();
       lspDocs.forEach((doc) => { doc.opened = false; });
     };
-    lspWs.onmessage = (ev) => lspHandle(ev.data);
+    socket.onmessage = (ev) => { if (lspWs === socket) lspHandle(ev.data); };
   }
 
   // Drop the current language-server connection and start a fresh one.
