@@ -781,6 +781,76 @@
     }
   }
 
+  /* ---------------- caret / scroll per file (per browser, per workspace) ---------------- */
+  const EDITOR_POS_KEY = "rio.editorpos.v1";
+  let editorPosCache = null;
+
+  function editorPosStore() {
+    if (editorPosCache) return editorPosCache;
+    try {
+      editorPosCache = JSON.parse(localStorage.getItem(EDITOR_POS_KEY) || "{}") || {};
+    } catch (e) {
+      editorPosCache = {};
+    }
+    return editorPosCache;
+  }
+
+  function editorPosKey(path) {
+    return (workspaceRoot || "") + "\u0000" + (path || "");
+  }
+
+  function loadEditorPos(path) {
+    if (!path) return null;
+    const v = editorPosStore()[editorPosKey(path)];
+    if (!v || !Number.isInteger(v.line) || v.line <= 0) return null;
+    return { line: v.line, col: Number.isInteger(v.col) ? Math.max(0, v.col) : 0,
+             scroll: Number.isFinite(v.scroll) ? Math.max(0, v.scroll) : 0 };
+  }
+
+  function editorSourcePos(el, offset) {
+    const ta = el && el._ta;
+    if (!ta) return null;
+    const before = ta.value.slice(0, offset);
+    const viewLineIdx = before.split("\n").length - 1;
+    const col = before.length - (before.lastIndexOf("\n") + 1);
+    const item = el._viewItems && el._viewItems[viewLineIdx];
+    return { line: item ? item.line : viewLineIdx + 1, col: col };
+  }
+
+  let editorPosTimer = null;
+  function storeEditorPos(el) {
+    if (!el || !el._path) return;
+    const ta = el._ta;
+    if (!ta) return;
+    const pos = editorSourcePos(el, ta.selectionStart);
+    if (!pos) return;
+    const body = el.querySelector(".zed-body");
+    const value = { line: pos.line, col: pos.col, scroll: body ? body.scrollTop : 0 };
+    const store = editorPosStore();
+    store[editorPosKey(el._path)] = value;
+    clearTimeout(editorPosTimer);
+    editorPosTimer = setTimeout(() => {
+      try { localStorage.setItem(EDITOR_POS_KEY, JSON.stringify(store)); } catch (e) { }
+    }, 250);
+  }
+
+  function applyEditorPos(el, path) {
+    const saved = loadEditorPos(path);
+    if (!saved || !el._viewItems || !el._ta) return;
+    let idx = -1;
+    for (let i = 0; i < el._viewItems.length; i++) {
+      if (el._viewItems[i].line === saved.line) { idx = i; break; }
+    }
+    if (idx < 0) return;
+    const lines = el._ta.value.split("\n");
+    let off = 0;
+    for (let i = 0; i < idx; i++) off += (lines[i] || "").length + 1;
+    el._ta.selectionStart = el._ta.selectionEnd =
+      off + Math.min(saved.col, (lines[idx] || "").length);
+    const body = el.querySelector(".zed-body");
+    if (body) body.scrollTop = saved.scroll;
+  }
+
   // Any code editor in this window with unsaved buffers, deduped by path.
   function dirtyEditors(w) {
     const items = [];
@@ -2735,7 +2805,7 @@
       // Clicking inside the text lets the textarea place the caret natively,
       // even when blocks above are collapsed. No unfolding on focus/click.
       ta.addEventListener("focus", () => { syncStatus(); });
-      body.addEventListener("scroll", syncScroll, { passive: true });
+      body.addEventListener("scroll", () => { syncScroll(); storeEditorPos(el); }, { passive: true });
       ta.addEventListener("scroll", () => {
         // Safety net: if the browser still scrolls the textarea internally,
         // move that offset onto the body instead of letting the gutter drift.
@@ -2747,11 +2817,13 @@
         syncScroll();
       });
       ta.addEventListener("keyup", () => {
+        storeEditorPos(el);
         syncStatus();
         revealCaret();
         lspHighlights(viewOffsetToSourcePos(ta.selectionStart));
       });
       ta.addEventListener("click", () => {
+        storeEditorPos(el);
         syncStatus();
         revealCaret();
         lspHighlights(viewOffsetToSourcePos(ta.selectionStart));
@@ -3662,6 +3734,11 @@
 
       el._dirty = new Set(decodeURIComponent(wkv.dirty || "").split(";").filter(Boolean));
       renderTabs(el, decodeURIComponent(wkv.tabs || ""), path, w, wid);
+
+      // Restore caret/scroll for this file unless the server explicitly jumps
+      // or the debugger just stopped on a line.
+      const explicitJump = parseInt(wkv.jump, 10) > 0;
+      if (pathChanged && !explicitJump && el._debugline <= 0) applyEditorPos(el, path);
 
       // When the debugger stops on a line, reveal it (unfolding the block that
       // contains it) and scroll it into view.

@@ -119,7 +119,9 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         for (Window w : wm.all()) {
             App app = appOf.get(w.id);
             if (app == null) continue;
-            String boundPath = app instanceof ZedEditor ? ((ZedEditor) app).getBoundPath(w) : "";
+            String boundPath = "";
+            if (app instanceof ZedEditor) boundPath = ((ZedEditor) app).getBoundPath(w);
+            else if (app instanceof IdeApp) boundPath = ((IdeApp) app).boundPath(w);
             snaps.add(new LayoutStore.WinSnapshot(app.name(), w.title, w.x, w.y, w.w, w.h,
                     boundPath, app.layoutState(w)));
         }
@@ -363,7 +365,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
                     String value = kv.containsKey("value") ? Wire.decode(kv.get("value")) : "";
                     ((DomApp) app).action(w, widgetId, op, value);
                     sendWidgets(w);
-                    if (app instanceof ZedEditor
+                    if ((app instanceof ZedEditor || app instanceof IdeApp)
                             && ("open".equals(op) || "switchtab".equals(op) || "closetab".equals(op))) {
                         saveSnapshot();
                     }

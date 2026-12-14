@@ -141,6 +141,14 @@ public class EditorView implements View {
 
     public String boundPath() { return editor == null ? "" : editor.getBoundPath(); }
 
+    /** Tab list for layout snapshots. */
+    public String tabsState() { return editor == null ? "" : editor.tabsState(); }
+
+    /** Restore tabs and active file from a layout snapshot. */
+    public void restoreTabs(String blob, String active) {
+        if (editor != null) editor.restoreTabs(blob, active);
+    }
+
     public void openFile(Vfs.Node file, int line) {
         if (editor == null || file == null || file.dir) return;
         editor.openFile(Vfs.path(file), file.name);

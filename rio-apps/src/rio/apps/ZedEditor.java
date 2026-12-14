@@ -2,6 +2,7 @@ package rio.apps;
 
 import rio.core.KeyEvent;
 import rio.core.MouseEvent;
+import rio.core.Wire;
 import rio.core.Window;
 import rio.ui.CodeEditorWidget;
 import rio.ui.FileTreeWidget;
@@ -113,6 +114,26 @@ public class ZedEditor implements App, DomApp {
     }
 
     @Override public String name() { return "zed"; }
+
+    @Override public String layoutState(Window w) {
+        CodeEditorWidget e = editors.get(w.id);
+        if (e == null) return "";
+        return "open=" + Wire.encode(e.tabsState())
+                + ";active=" + Wire.encode(e.getBoundPath());
+    }
+
+    @Override public void restoreLayout(Window w, String state) {
+        CodeEditorWidget e = editors.get(w.id);
+        if (e == null || state == null || state.isEmpty()) return;
+        String open = "", active = e.getBoundPath();
+        for (String part : state.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            if ("open".equals(part.substring(0, eq))) open = Wire.decode(part.substring(eq + 1));
+            else if ("active".equals(part.substring(0, eq))) active = Wire.decode(part.substring(eq + 1));
+        }
+        if (!open.isEmpty()) e.restoreTabs(open, active);
+    }
 
     @Override
     public void onOpen(Window w) { ensurePanel(w); }

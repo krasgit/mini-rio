@@ -86,6 +86,12 @@ public class IdeApp implements App, DomApp {
 
     @Override public String name() { return "ide"; }
 
+    /** Active editor path, for window-layout snapshots. */
+    public String boundPath(Window w) {
+        State s = states.get(w.id);
+        return s == null || s.editor == null ? "" : s.editor.boundPath();
+    }
+
     @Override
     public void onOpen(Window w) {
         final State s = new State(w);
@@ -371,13 +377,18 @@ public class IdeApp implements App, DomApp {
         if (s == null) return "";
         return "side=" + s.sideWidth + ";dock=" + s.dockWidth
                 + ";terminal=" + s.terminalHeight + ";sidePanel=" + s.side
-                + ";dockPanel=" + s.dock;
+                + ";dockPanel=" + s.dock
+                + ";open=" + rio.core.Wire.encode(s.editor == null ? "" : s.editor.tabsState())
+                + ";active=" + rio.core.Wire.encode(s.editor == null ? "" : s.editor.boundPath())
+                + ";treesel=" + rio.core.Wire.encode(s.fileTree == null ? "" : s.fileTree.selectedPath());
     }
 
     @Override
     public void restoreLayout(Window w, String state) {
         State s = states.get(w.id);
         if (s == null || state == null) return;
+        String active = s.editor == null ? "" : s.editor.boundPath();
+        String open = "";
         for (String part : state.split(";")) {
             int eq = part.indexOf('=');
             if (eq <= 0) continue;
@@ -401,13 +412,27 @@ public class IdeApp implements App, DomApp {
                             s.activity.setActive(value);
                         }
                         break;
+                    case "open":
+                        open = rio.core.Wire.decode(value);
+                        break;
+                    case "active":
+                        active = rio.core.Wire.decode(value);
+                        break;
+                    case "treesel":
+                        if (s.fileTree != null) s.fileTree.setSelected(rio.core.Wire.decode(value));
+                        break;
                     default: break;
                 }
             } catch (NumberFormatException ignored) {
                 // ignore a corrupt field, keep the rest
             }
         }
+        if (s.editor != null && !open.isEmpty()) s.editor.restoreTabs(open, active);
         rebuild(s);
+        if (s.editor != null && !s.editor.boundPath().isEmpty()) {
+            updateDebugTarget(s, s.editor.boundPath());
+            updateStatus(s);
+        }
     }
 
     @Override

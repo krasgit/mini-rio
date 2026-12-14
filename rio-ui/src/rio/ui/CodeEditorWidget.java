@@ -115,6 +115,35 @@ public class CodeEditorWidget extends AbstractWidget {
 
     public String getBoundPath() { return boundPath; }
 
+    /** Serialised tab list for layout snapshots: {@code encPath,encName;...}. */
+    public String tabsState() {
+        StringBuilder out = new StringBuilder();
+        for (Tab t : tabs) {
+            if (out.length() > 0) out.append(';');
+            out.append(Wire.encode(t.path)).append(',').append(Wire.encode(t.name));
+        }
+        return out.toString();
+    }
+
+    /** Restore tabs and active file from a {@link #tabsState()} blob. */
+    public void restoreTabs(String blob, String activePath) {
+        tabs.clear();
+        boundPath = "";
+        boundName = "untitled";
+        if (blob != null && !blob.isEmpty()) {
+            for (String entry : blob.split(";")) {
+                if (entry.isEmpty()) continue;
+                int comma = entry.indexOf(',');
+                String path = Wire.decode(comma < 0 ? entry : entry.substring(0, comma));
+                String name = comma < 0 ? nameOf(path) : Wire.decode(entry.substring(comma + 1));
+                if (!path.isEmpty()) tabs.add(new Tab(path, name));
+            }
+        }
+        int idx = activePath == null ? -1 : indexOf(activePath);
+        if (idx < 0 && !tabs.isEmpty()) idx = 0;
+        if (idx >= 0) switchTo(idx);
+    }
+
     /** Fired when the client asks to open a file this widget doesn't yet know about (e.g. from a
      *  sibling FileTreeWidget) -- the owning app resolves the path and calls openFile() back. */
     public void onOpenRequest(Consumer<String> listener) { this.openRequestListener = listener; }
