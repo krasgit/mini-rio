@@ -264,6 +264,7 @@
               },
               publishDiagnostics: { relatedInformation: false },
               semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ["relative"] },
+              callHierarchy: { dynamicRegistration: false },
               codeLens: { dynamicRegistration: false },
               inlayHint: { dynamicRegistration: false },
             },
@@ -2920,6 +2921,52 @@
         });
       }
 
+      function lspTypeHierarchy(spos) {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/prepareTypeHierarchy", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (prepared) => {
+          const item = (prepared || [])[0];
+          if (!item) {
+            showNav("Type hierarchy", [{ label: "No type under the cursor" }]);
+            return;
+          }
+          showTypeHierarchy(item, "Supertypes of " + item.name, "supertypes");
+        });
+      }
+
+      function showTypeHierarchy(item, title, direction) {
+        lspRequest("typeHierarchy/" + direction, { item }, (result) => {
+          const types = Array.isArray(result) ? result : [];
+          const rows = types.map((target) => {
+            const path = lspPathFromUri(target.uri);
+            const range = target.selectionRange || target.range;
+            const line = range && range.start ? range.start.line + 1 : 0;
+            return {
+              label: target.name || "?",
+              detail: (target.detail ? target.detail + "  ·  " : "") +
+                path.slice(path.lastIndexOf("/") + 1) + ":" + line,
+              run: () => lspReveal(target.uri, range),
+            };
+          });
+          if (!rows.length) {
+            rows.push({
+              label: "No " + (direction === "supertypes" ? "supertypes" : "subtypes") + " found",
+            });
+          }
+          const other = direction === "supertypes" ? "subtypes" : "supertypes";
+          const otherTitle = (direction === "supertypes" ? "Subtypes of " : "Supertypes of ")
+            + item.name;
+          rows.push({
+            label: "↳ " + otherTitle,
+            detail: "",
+            run: () => showTypeHierarchy(item, otherTitle, other),
+          });
+          showNav(title + " (" + types.length + ")", rows);
+        });
+      }
+
       function lspProblems() {
         const items = [];
         lspDiagnostics.forEach((list, uri) => {
@@ -3030,6 +3077,7 @@
       el._lspProblems = lspProblems;
       el._lspOrganizeImports = lspOrganizeImports;
       el._lspCallHierarchy = lspCallHierarchy;
+      el._lspTypeHierarchy = lspTypeHierarchy;
       el._startRename = startRename;
       el._requestSignatureHelp = requestSignatureHelp;
 
@@ -3119,6 +3167,11 @@
         if (e.key === "F2") {
           e.preventDefault();
           startRename(viewOffsetToSourcePos(ta.selectionStart));
+          return;
+        }
+        if (e.shiftKey && e.altKey && e.code === "KeyT") {
+          e.preventDefault();
+          lspTypeHierarchy(viewOffsetToSourcePos(ta.selectionStart));
           return;
         }
         if (e.shiftKey && e.altKey && e.code === "KeyH") {
