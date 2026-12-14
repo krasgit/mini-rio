@@ -265,6 +265,7 @@
               publishDiagnostics: { relatedInformation: false },
               semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ["relative"] },
               callHierarchy: { dynamicRegistration: false },
+              implementation: { dynamicRegistration: false, linkSupport: true },
               codeLens: { dynamicRegistration: false },
               inlayHint: { dynamicRegistration: false },
             },
@@ -2784,6 +2785,30 @@
         });
       }
 
+      function lspImplementation(spos) {
+        if (!lspReady || !el._lspUri) return;
+        lspRequest("textDocument/implementation", {
+          textDocument: { uri: el._lspUri },
+          position: { line: spos.line - 1, character: spos.col },
+        }, (result) => {
+          const list = Array.isArray(result) ? result : (result ? [result] : []);
+          const locs = list.map((entry) => {
+            if (!entry) return null;
+            if (entry.targetUri) return { uri: entry.targetUri, range: entry.targetSelectionRange || entry.targetRange };
+            if (entry.uri) return { uri: entry.uri, range: entry.range };
+            return null;
+          }).filter(Boolean);
+          if (!locs.length) { showNav("Implementations", [{ label: "No implementations found" }]); return; }
+          if (locs.length === 1) { lspReveal(locs[0].uri, locs[0].range); return; }
+          showNav("Implementations (" + locs.length + ")", locs.map((loc) => {
+            const path = lspPathFromUri(loc.uri);
+            const line = loc.range && loc.range.start ? loc.range.start.line + 1 : 0;
+            const name = path.slice(path.lastIndexOf("/") + 1);
+            return { label: name + ":" + line, detail: path, run: () => lspReveal(loc.uri, loc.range) };
+          }));
+        });
+      }
+
       function lspReferences(spos) {
         if (!lspReady || !el._lspUri) return;
         lspRequest("textDocument/references", {
@@ -3070,6 +3095,7 @@
 
       el._lspHover = lspHover;
       el._lspDefinition = lspDefinition;
+      el._lspImplementation = lspImplementation;
       el._lspReferences = lspReferences;
       el._lspDocumentSymbols = lspDocumentSymbols;
       el._lspWorkspaceSymbols = lspWorkspaceSymbols;
@@ -3160,7 +3186,8 @@
         if (e.key === "F12" || e.code === "F12") {
           e.preventDefault();
           const spos = viewOffsetToSourcePos(ta.selectionStart);
-          if (e.shiftKey) lspReferences(spos);
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey) lspImplementation(spos);
+          else if (e.shiftKey) lspReferences(spos);
           else lspDefinition(spos);
           return;
         }
