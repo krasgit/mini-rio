@@ -1275,20 +1275,87 @@ public class DebuggerView implements View {
         for (GdbMi.Frame f : frames) {
             if (f.level == level) { frame = f; break; }
         }
-        if (frame != null && host != null && frame.line > 0 && !frame.file.isEmpty()) {
-            String path = frame.file;
-            if (!path.startsWith("/") && projectDir != null) {
-                path = projectDir.resolve(path).toString();
+        if (frame != null && frame.line > 0 && (!frame.file.isEmpty() || (frame.fullname != null && !frame.fullname.isEmpty()))) {
+            String path = resolveFrameSource(frame);
+            if (path == null || path.isEmpty()) {
+                toast("source not found for " + simpleName(frame.file.isEmpty() ? frame.fullname : frame.file), "warn");
+            } else if (host != null) {
+                host.revealFile(path, frame.line);
+                stopFile = path;
+                stopLine = frame.line;
+                pushLine(path, frame.line);
+                pushInline(inlineValuesForCard());
             }
-            host.revealFile(path, frame.line);
-            stopFile = path;
-            stopLine = frame.line;
-            pushLine(path, frame.line);
-            pushInline(inlineValuesForCard());
+        } else if (frame != null && (frame.file == null || frame.file.isEmpty()) && (frame.fullname == null || frame.fullname.isEmpty())) {
+            toast("no source location for frame #" + level, "info");
         }
         GdbMi g = gdb;
         if (g != null && g.alive()) runAsync(this::refreshInspect);
         pushUpdate();
+    }
+
+    private String resolveFrameSource(GdbMi.Frame frame) {
+        if (frame == null) return null;
+        java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+        addFrameCandidate(candidates, frame.fullname);
+        addFrameCandidate(candidates, frame.file);
+        // relative names from gdb are often relative to the build/project dir
+        if (frame.file != null && !frame.file.isEmpty() && !frame.file.startsWith("/")) {
+            if (projectDir != null) {
+                addFrameCandidate(candidates, projectDir.resolve(frame.file).toString());
+                addFrameCandidate(candidates, projectDir.resolve("src").resolve(frame.file).toString());
+            }
+        }
+        for (String c : candidates) {
+            if (Files.isRegularFile(Path.of(c))) return Path.of(c).toAbsolutePath().normalize().toString();
+        }
+        String needle = frame.file == null || frame.file.isEmpty() ? frame.fullname : frame.file;
+        String base = simpleName(needle);
+        if (base == null || base.isEmpty()) return null;
+        // search common source roots (workspace/project/corelib/kava src)
+        java.util.List<Path> roots = new java.util.ArrayList<>();
+        if (projectDir != null) {
+            roots.add(projectDir);
+            roots.add(projectDir.resolve("src"));
+        }
+        if (tc != null) {
+            if (tc.corelib != null && !tc.corelib.isEmpty()) roots.add(Path.of(tc.corelib));
+            if (tc.kavaRoot != null && !tc.kavaRoot.isEmpty()) {
+                roots.add(Path.of(tc.kavaRoot, "corelib", "src"));
+                roots.add(Path.of(tc.kavaRoot, "src"));
+                roots.add(Path.of(tc.kavaRoot));
+            }
+        }
+        for (Path root : roots) {
+            String found = findSourceFile(root, base, needle);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static void addFrameCandidate(java.util.Set<String> out, String path) {
+        if (path == null) return;
+        String p = path.trim();
+        if (p.isEmpty()) return;
+        out.add(p);
+    }
+
+    private static String findSourceFile(Path root, String baseName, String tailHint) {
+        if (root == null || !Files.isDirectory(root)) return null;
+        String hint = tailHint == null ? "" : tailHint.replace('\\', '/');
+        String best = null;
+        try (java.util.stream.Stream<Path> walk = Files.walk(root, 10)) {
+            for (Path p : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
+                String name = p.getFileName() == null ? "" : p.getFileName().toString();
+                if (!name.equals(baseName)) continue;
+                String norm = p.toAbsolutePath().normalize().toString().replace('\\', '/');
+                if (!hint.isEmpty() && (norm.endsWith(hint) || hint.endsWith(name))) return norm;
+                if (best == null) best = norm;
+                // prefer src/ paths
+                if (best != null && !best.contains("/src/") && norm.contains("/src/")) best = norm;
+            }
+        } catch (Exception ignored) { }
+        return best;
     }
 
     private void selectThread(int id) {

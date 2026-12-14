@@ -49,9 +49,15 @@ public final class GdbMi {
     }
 
     public static final class Frame {
-        public final int level; public final String func, file; public final int line;
+        public final int level;
+        public final String func, file, fullname;
+        public final int line;
         Frame(int level, String func, String file, int line) {
-            this.level = level; this.func = func; this.file = file; this.line = line;
+            this(level, func, file, "", line);
+        }
+        Frame(int level, String func, String file, String fullname, int line) {
+            this.level = level; this.func = func; this.file = file;
+            this.fullname = fullname == null ? "" : fullname; this.line = line;
         }
     }
 
@@ -792,7 +798,7 @@ public final class GdbMi {
                     if (!(o instanceof Map)) continue;
                     Map f = (Map) o;
                     frames.add(new Frame(intOr(f.str("level"), 0), orEmpty(f.str("func")),
-                            orEmpty(f.str("file")), intOr(f.str("line"), -1)));
+                            orEmpty(f.str("file")), orEmpty(f.str("fullname")), intOr(f.str("line"), -1)));
                 }
                 cacheStack(frames);
                 listener.onData();
