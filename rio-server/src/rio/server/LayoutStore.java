@@ -64,6 +64,11 @@ public final class LayoutStore {
         directory = workspaceRoot.toAbsolutePath().normalize().resolve(".rio-layouts");
     }
 
+    public synchronized void reinit(Path workspaceRoot) {
+        byClient.clear();
+        directory = workspaceRoot == null ? null : workspaceRoot.toAbsolutePath().normalize().resolve(".rio-layouts");
+    }
+
     public synchronized void save(String clientId, List<WinSnapshot> snaps) {
         if (clientId == null || clientId.isEmpty()) return;
         byClient.put(clientId, snaps);

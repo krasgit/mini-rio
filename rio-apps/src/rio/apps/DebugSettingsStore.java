@@ -54,8 +54,17 @@ public final class DebugSettingsStore {
         load();
     }
 
+    public synchronized void reinit(Path root) {
+        workspaceRoot = root == null ? null : root.toAbsolutePath().normalize();
+        directory = workspaceRoot == null ? null : workspaceRoot.resolve(".rio-debug");
+        byKey.clear();
+        load();
+        fire();
+    }
+
     public void addListener(Runnable l) { if (l != null) listeners.add(l); }
     public void removeListener(Runnable l) { listeners.remove(l); }
+    private void fire() { for (Runnable l : listeners) { try { l.run(); } catch (RuntimeException ignored) {} } }
 
     public Settings get(Path projectDir, String mainClass) {
         Settings s = byKey.get(key(projectDir, mainClass));

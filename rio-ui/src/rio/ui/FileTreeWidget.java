@@ -42,6 +42,7 @@ public class FileTreeWidget extends AbstractWidget {
     private final TreeNode root;
     private final Consumer<String> onOpenFile;
     private final Handler handler;
+    private String selectedPath = "";
 
     public FileTreeWidget(TreeNode root, Consumer<String> onOpenFile) {
         this(root, onOpenFile, null);
@@ -52,6 +53,13 @@ public class FileTreeWidget extends AbstractWidget {
         this.onOpenFile = onOpenFile;
         this.handler = handler;
     }
+
+    public FileTreeWidget setSelected(String path) {
+        this.selectedPath = path == null ? "" : path;
+        return this;
+    }
+
+    public String selectedPath() { return selectedPath; }
 
     @Override public int row() { return 0; }
     @Override public int col() { return 0; }
@@ -66,7 +74,8 @@ public class FileTreeWidget extends AbstractWidget {
         String state = handler == null ? ""
                 : " canundo=" + (handler.canUndo() ? "1" : "0")
                 + " canredo=" + (handler.canRedo() ? "1" : "0");
-        return "filetree id=" + id + " tree=" + Wire.encode(sb.toString()) + state
+        String sel = (selectedPath == null || selectedPath.isEmpty()) ? "" : " selected=" + Wire.encode(selectedPath);
+        return "filetree id=" + id + " tree=" + Wire.encode(sb.toString()) + state + sel
                 + " style=" + encodeStyles();
     }
 

@@ -40,6 +40,14 @@ public final class WatchStore {
         load();
     }
 
+    public synchronized void reinit(Path root) {
+        workspaceRoot = root == null ? null : root.toAbsolutePath().normalize();
+        directory = workspaceRoot == null ? null : workspaceRoot.resolve(".rio-debug");
+        byKey.clear();
+        load();
+        fire();
+    }
+
     public void addListener(Runnable l) { if (l != null) listeners.add(l); }
     public void removeListener(Runnable l) { if (l != null) listeners.remove(l); }
 

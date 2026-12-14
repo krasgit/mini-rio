@@ -64,6 +64,18 @@ public final class Collab {
         this.vfs = Vfs.loadFromDisk(workspaceRoot);
     }
 
+    /**
+     * Switch the shared workspace at runtime (desktop "Open Folder" / recent workspace).
+     * Replaces the in-memory VFS and clears dirty markers. Subscribers remain registered;
+     * callers should rebuild open windows/editors for the new tree.
+     */
+    public synchronized void switchWorkspace(Path workspaceRoot) {
+        this.root = workspaceRoot == null ? null : workspaceRoot.toAbsolutePath().normalize();
+        this.vfs = Vfs.loadFromDisk(this.root);
+        this.dirty.clear();
+        this.chatHistory.clear();
+    }
+
     // ---------------- disk persistence ----------------
 
     /** Paths whose in-memory content has changes that are not written to disk yet. */

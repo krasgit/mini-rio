@@ -45,6 +45,7 @@ public class IdeApp implements App, DomApp {
         Box editorBox;
         Box debugBox;
         Box agentsBox;
+        FileTreeWidget fileTree;
         final Map<String, Box> panels = new HashMap<>();
         final Map<String, View> views = new HashMap<>();
         Scene scene;
@@ -129,10 +130,12 @@ public class IdeApp implements App, DomApp {
             @Override public void openFile(Vfs.Node file, int line) {
                 s.editor.openFile(file, line);
                 if (s.debug != null) updateDebugTarget(s, Vfs.path(file));
+                if (s.fileTree != null) s.fileTree.setSelected(Vfs.path(file));
                 updateStatus(s);
             }
             @Override public void revealFile(String path, int line) {
                 s.editor.revealFile(path, line);
+                if (s.fileTree != null && path != null && !path.isEmpty()) s.fileTree.setSelected(path);
                 updateStatus(s);
             }
             @Override public void setInlineValues(String path, int line, String text) {
@@ -199,6 +202,7 @@ public class IdeApp implements App, DomApp {
         });
         tree.style("width", "100%").style("height", "100%");
         filesBox.add(tree, 1);
+        s.fileTree = tree;
         s.panels.put("files", filesBox);
 
         addView(s, new SearchView(collab), host);

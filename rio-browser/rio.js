@@ -522,6 +522,9 @@
     return kv;
   }
 
+  let workspaceRoot = "";
+  let recentWorkspaces = [];
+
   function handleServerMessage(line) {
     const sp = line.indexOf(" ");
     const cmd = sp === -1 ? line : line.slice(0, sp);
@@ -532,6 +535,65 @@
     else if (cmd === "WIDGETS") updateWidgets(kv);
     else if (cmd === "CLOSED") removeWindow(kv.id);
     else if (cmd === "TOAST") showToast(kv);
+    else if (cmd === "WORKSPACE") handleWorkspace(kv);
+  }
+
+  function handleWorkspace(kv) {
+    workspaceRoot = decodeURIComponent(kv.root || "");
+    recentWorkspaces = (kv.recent || "").split("|").filter(Boolean).map((s) => decodeURIComponent(s));
+    // reset client-side window/LSP state for a clean workspace switch
+    const ids = [];
+    wins.forEach((w) => ids.push(w.id));
+    // if server is announcing a switch after we had windows, they will be replaced by incoming WINs;
+    // but when switching we want to clear old ones. Detect by a special flag or just clear when root changed marker.
+    if (kv.reset === "1") {
+      ids.forEach((id) => removeWindow(id));
+    }
+    // force LSP reconnect so it attaches to new workspace root
+    lspReset();
+    updateWorkspaceLabel();
+  }
+
+  function lspReset() {
+    try { if (lspWs) lspWs.close(); } catch (e) {}
+    lspWs = null;
+    lspReady = false;
+    lspRoot = "";
+    lspCorelib = "";
+    lspInitId = null;
+    lspPending.clear();
+    lspDocs.clear();
+    lspDiags.clear();
+    lspDiagVersions.clear();
+    lspVersion = 1;
+    lspDisabled = false;
+    // reconnect lazily on next editor need
+  }
+
+  function updateWorkspaceLabel() {
+    const el = document.getElementById("workspace-label");
+    if (!el) return;
+    const name = workspaceRoot ? workspaceRoot.split("/").filter(Boolean).pop() : "workspace";
+    el.textContent = name || "workspace";
+    el.title = workspaceRoot || "";
+  }
+
+  function requestWorkspaceSwitch() {
+    const p = window.prompt("Open workspace folder (absolute path):", workspaceRoot || "");
+    if (!p) return;
+    // clear current windows immediately for responsiveness
+    const ids = [];
+    wins.forEach((w) => ids.push(w.id));
+    ids.forEach((id) => removeWindow(id));
+    send("WORKSPACE op=switch path=" + encodeURIComponent(p));
+  }
+
+  function openRecentWorkspace(path) {
+    if (!path) return;
+    const ids = [];
+    wins.forEach((w) => ids.push(w.id));
+    ids.forEach((id) => removeWindow(id));
+    send("WORKSPACE op=switch path=" + encodeURIComponent(path));
   }
 
   function showToast(kv) {
@@ -3632,7 +3694,7 @@
       }
     } else if (type === "filetree") {
       renderFileTree(el, decodeURIComponent(wkv.tree || ""), w, wid,
-        wkv.canundo === "1", wkv.canredo === "1");
+        wkv.canundo === "1", wkv.canredo === "1", decodeURIComponent(wkv.selected || ""));
     } else if (type === "actionlist") {
       renderActionList(el, wkv, w, wid);
     } else if (type === "textblock") {
@@ -3849,7 +3911,7 @@
     return false;
   }
 
-  function renderFileTree(el, treeText, w, wid, canUndo, canRedo) {
+  function renderFileTree(el, treeText, w, wid, canUndo, canRedo, selectedPath) {
     const entries = treeText.split(";").filter(Boolean).map((line) => {
       const [depth, kind, path, name] = line.split(",");
       return { depth: parseInt(depth, 10) || 0, dir: kind === "d", path, name };
@@ -3864,6 +3926,26 @@
     const validPaths = new Set(entries.map((ent) => ent.path));
     el._selectedPaths.forEach((path) => { if (!validPaths.has(path)) el._selectedPaths.delete(path); });
     if (el._selectedPath && !validPaths.has(el._selectedPath)) el._selectedPath = null;
+    if (selectedPath && selectedPath !== el._serverSelected && validPaths.has(selectedPath)) {
+      el._serverSelected = selectedPath;
+      if (!el._expanded) el._expanded = new Set();
+      treeAncestors(selectedPath).forEach((p) => el._expanded.add(p));
+      el._selectedPaths = new Set([selectedPath]);
+      el._selectedPath = selectedPath;
+      el._anchorPath = selectedPath;
+      el._scrollToSelected = selectedPath;
+    } else if (selectedPath && !el._serverSelected && validPaths.has(selectedPath) && el._selectedPaths.size === 0) {
+      // first render: honor server selection without overriding local state later
+      el._serverSelected = selectedPath;
+      if (!el._expanded) el._expanded = new Set();
+      treeAncestors(selectedPath).forEach((p) => el._expanded.add(p));
+      el._selectedPaths = new Set([selectedPath]);
+      el._selectedPath = selectedPath;
+      el._anchorPath = selectedPath;
+      el._scrollToSelected = selectedPath;
+    } else if (selectedPath) {
+      el._serverSelected = selectedPath;
+    }
     const cutPaths = treeClip && treeClip.cut ? new Set(treeClip.entries.map((x) => x.path)) : null;
     el.innerHTML = "";
     entries.forEach((ent) => {
@@ -3987,7 +4069,7 @@
   }
 
   function rerenderFileTree(el, w, wid) {
-    renderFileTree(el, el._treeText, w, wid, el._canUndo, el._canRedo);
+    renderFileTree(el, el._treeText, w, wid, el._canUndo, el._canRedo, el._serverSelected || "");
   }
 
   function applyFileTreeSelection(el) {
@@ -5184,24 +5266,41 @@
 
   // Each top-level menu returns its items fresh on open (so Go lists current windows).
   const MENUS = {
-    file: () => [
-      { label: "New Terminal", icon: "⌨️", act: () => launchApp("term", appLauncherIndex("term")) },
-      { label: "New Files window", icon: "📁", act: () => launchApp("files", appLauncherIndex("files")) },
-      { label: "New Editor", icon: "📝", act: () => launchApp("zed", appLauncherIndex("zed")) },
-      { label: "New Git panel", icon: "⎇", act: () => launchApp("git", appLauncherIndex("git")) },
-      { sep: true },
-      { label: "New IDE workbench", icon: "▣", act: () => launchApp("ide", appLauncherIndex("ide")) },
-      { label: "Playground", icon: "▶️", act: () => launchApp("playground", appLauncherIndex("playground")) },
-      { label: "Agents (profiler/GC/trace)", icon: "📊", act: () => launchApp("agents", appLauncherIndex("agents")) },
-      { label: "New Project…", icon: "✨", act: () => launchApp("newproject", appLauncherIndex("newproject")) },
-      { label: "Debugger", icon: "🐞", act: () => launchApp("debug", appLauncherIndex("debug")) },
-      { sep: true },
-      { label: "Export workspace (.zip)", icon: "⬇️",
-        act: () => { window.location.href = "export?pass=" + encodeURIComponent(currentPass); } },
-      { sep: true },
-      { label: "Close window", icon: "✕", key: "Ctrl+W", need: "win",
-        act: () => { const w = activeWin(); if (w) requestCloseWindow(w); } },
-    ],
+    file: () => {
+      const recent = (recentWorkspaces || []).slice(0, 8).map((p) => ({
+        label: (p === workspaceRoot ? "✓ " : "  ") + p,
+        icon: "📂",
+        act: () => openRecentWorkspace(p),
+      }));
+      const items = [
+        { label: "Open Folder / Switch Workspace…", icon: "📁", act: () => requestWorkspaceSwitch() },
+      ];
+      if (recent.length) {
+        items.push({ sep: true });
+        items.push({ label: "Recent workspaces", icon: "🕘", disabled: true, act: () => {} });
+        recent.forEach((r) => items.push(r));
+      }
+      items.push(
+        { sep: true },
+        { label: "New Terminal", icon: "⌨️", act: () => launchApp("term", appLauncherIndex("term")) },
+        { label: "New Files window", icon: "📁", act: () => launchApp("files", appLauncherIndex("files")) },
+        { label: "New Editor", icon: "📝", act: () => launchApp("zed", appLauncherIndex("zed")) },
+        { label: "New Git panel", icon: "⎇", act: () => launchApp("git", appLauncherIndex("git")) },
+        { sep: true },
+        { label: "New IDE workbench", icon: "▣", act: () => launchApp("ide", appLauncherIndex("ide")) },
+        { label: "Playground", icon: "▶️", act: () => launchApp("playground", appLauncherIndex("playground")) },
+        { label: "Agents (profiler/GC/trace)", icon: "📊", act: () => launchApp("agents", appLauncherIndex("agents")) },
+        { label: "New Project…", icon: "✨", act: () => launchApp("newproject", appLauncherIndex("newproject")) },
+        { label: "Debugger", icon: "🐞", act: () => launchApp("debug", appLauncherIndex("debug")) },
+        { sep: true },
+        { label: "Export workspace (.zip)", icon: "⬇️",
+          act: () => { window.location.href = "export?pass=" + encodeURIComponent(currentPass); } },
+        { sep: true },
+        { label: "Close window", icon: "✕", key: "Ctrl+W", need: "win",
+          act: () => { const w = activeWin(); if (w) requestCloseWindow(w); } },
+      );
+      return items;
+    },
     edit: () => [
       { label: "Undo", icon: "↶", key: "Ctrl+Z", need: "win", act: () => sendKeyToActive("z", true, false) },
       { label: "Redo", icon: "↷", key: "Ctrl+Y", need: "win", act: () => sendKeyToActive("y", true, false) },
@@ -5264,22 +5363,26 @@
   function wsReady() { return typeof ws !== "undefined" && ws && ws.readyState === WebSocket.OPEN; }
 
   function openMenu(name, anchor) {
-    closeMenu();
     const builder = MENUS[name];
     if (!builder) return;
+    openMenuItems(builder(), anchor);
     anchor.classList.add("open");
     openMenuName = name;
+  }
+
+  function openMenuItems(items, anchor) {
+    closeMenu();
     const dd = document.createElement("div");
     dd.className = "menu-dropdown open";
     const hasWin = wins.size > 0 && wsReady();
-    builder().forEach((item) => {
+    items.forEach((item) => {
       if (item.sep) { const d = document.createElement("div"); d.className = "menu-sep"; dd.appendChild(d); return; }
       if (item.heading) { const h = document.createElement("div"); h.className = "menu-label"; h.textContent = item.heading; dd.appendChild(h); return; }
       const b = document.createElement("button");
       b.className = "menu-item";
       b.innerHTML = '<span class="mi-icon">' + (item.icon || "") + "</span><span>" +
         item.label + "</span>" + (item.key ? '<span class="mi-key">' + item.key + "</span>" : "");
-      const blocked = (item.need === "win" && !hasWin) || (!wsReady() && item.need);
+      const blocked = (item.need === "win" && !hasWin) || (!wsReady() && item.need) || item.disabled;
       if (blocked) b.disabled = true;
       else b.addEventListener("click", () => { closeMenu(); item.act(); });
       dd.appendChild(b);

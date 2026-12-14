@@ -30,9 +30,10 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
     public final String color = PALETTE[(int) (sessionId % PALETTE.length)];
     private final String logTag = "rio#" + sessionId;
     private final Socket socket;
+    private final HttpServer server;
     private final Namespace ns = new Namespace();
     private final WindowManager wm = new WindowManager(ns);
-    private final Path workspaceRoot;
+    private volatile Path workspaceRoot;
     private final String clientId;
     private final Map<Long, App> appOf = new HashMap<>();
     private OutputStream out;
@@ -40,9 +41,10 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
     /** Lazily-discovered build/debug toolchain (java + gdb + compiler jar + corelib), shared by debugger windows. */
     private DebuggerApp.Toolchain toolchain;
 
-    public RioSession(Socket socket, Path workspaceRoot, String clientId) {
+    public RioSession(Socket socket, HttpServer server, String clientId) {
         this.socket = socket;
-        this.workspaceRoot = workspaceRoot;
+        this.server = server;
+        this.workspaceRoot = server.workspaceRoot();
         this.clientId = clientId == null ? "" : clientId;
         Collab.INSTANCE.init(workspaceRoot);
         LayoutStore.INSTANCE.init(workspaceRoot);
@@ -66,6 +68,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
             @Override public void write(byte[] data) { /* read-only view */ }
         });
 
+        sendWorkspaceInfo();
         List<LayoutStore.WinSnapshot> saved = LayoutStore.INSTANCE.load(clientId);
         if (LayoutStore.INSTANCE.hasSaved(clientId)) {
             restoreFromSnapshot(saved);
@@ -121,6 +124,57 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
                     boundPath, app.layoutState(w)));
         }
         LayoutStore.INSTANCE.save(clientId, snaps);
+    }
+
+    private void sendWorkspaceInfo() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("WORKSPACE root=").append(Wire.encode(workspaceRoot.toString()));
+        sb.append(" recent=");
+        List<String> recents = server.recent().list();
+        for (int i = 0; i < recents.size(); i++) {
+            if (i > 0) sb.append('|');
+            sb.append(Wire.encode(recents.get(i)));
+        }
+        send(sb.toString());
+    }
+
+    private synchronized void switchWorkspace(String rawPath) {
+        Path next;
+        try {
+            next = server.switchWorkspace(rawPath);
+        } catch (Exception e) {
+            send("TOAST id=0 text=" + Wire.encode("Workspace switch failed: " + e.getMessage()) + " kind=error");
+            return;
+        }
+        saveSnapshot();
+        Collab.INSTANCE.unsubscribeAll(this);
+        // close existing windows/apps
+        List<Window> all = new ArrayList<>(wm.all());
+        for (Window w : all) {
+            App app = appOf.remove(w.id);
+            if (app != null) {
+                try { app.onClose(w); } catch (RuntimeException ignored) {}
+            }
+            wm.close(w.id);
+        }
+        workspaceRoot = next;
+        Collab.INSTANCE.switchWorkspace(next);
+        LayoutStore.INSTANCE.reinit(next);
+        BreakpointStore.INSTANCE.reinit(next);
+        DebugSettingsStore.INSTANCE.reinit(next);
+        WatchStore.INSTANCE.reinit(next);
+        toolchain = null;
+        try {
+            List<LayoutStore.WinSnapshot> saved = LayoutStore.INSTANCE.load(clientId);
+            if (LayoutStore.INSTANCE.hasSaved(clientId)) {
+                restoreFromSnapshot(saved);
+            } else {
+                spawnDefaultDesktop();
+            }
+        } catch (Exception e) {
+            send("TOAST id=0 text=" + Wire.encode("Workspace opened, but desktop restore failed: " + e.getMessage()) + " kind=warn");
+        }
+        sendWorkspaceInfo();
     }
 
     private Vfs.Node resolveVfsPath(String path) {
@@ -226,6 +280,16 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
         Map<String, String> kv = parseKv(head.length > 1 ? head[1] : "");
 
         switch (cmd) {
+            case "WORKSPACE": {
+                String op = kv.getOrDefault("op", "list");
+                if ("list".equals(op)) {
+                    sendWorkspaceInfo();
+                } else if ("switch".equals(op)) {
+                    String path = Wire.decode(kv.getOrDefault("path", ""));
+                    switchWorkspace(path);
+                }
+                break;
+            }
             case "OPEN": {
                 String appName = kv.getOrDefault("app", "term");
                 int x = i(kv, "x", 40), y = i(kv, "y", 40), w = i(kv, "w", 400), h = i(kv, "h", 260);

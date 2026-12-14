@@ -31,7 +31,8 @@ final class LspBridge {
             new java.util.concurrent.atomic.AtomicLong(1);
 
     private final Socket socket;
-    private final Path workspaceRoot;
+    private final HttpServer server;
+    private volatile Path workspaceRoot;
     private final String logTag = "lsp#" + SEQ.getAndIncrement();
     private final Object writeLock = new byte[0];
     private volatile boolean closed;
@@ -41,24 +42,37 @@ final class LspBridge {
 
     LspBridge(Socket socket, Path workspaceRoot) {
         this.socket = socket;
+        this.server = null;
         this.workspaceRoot = workspaceRoot;
+    }
+
+    LspBridge(Socket socket, HttpServer server) {
+        this.socket = socket;
+        this.server = server;
+        this.workspaceRoot = server.workspaceRoot();
+    }
+
+    private Path currentRoot() {
+        return server != null ? server.workspaceRoot() : workspaceRoot;
     }
 
     void run() {
         try {
             wsOut = socket.getOutputStream();
             InputStream wsIn = socket.getInputStream();
-            WireLog.event(logTag, "open workspace=" + workspaceRoot);
+            Path root = currentRoot();
+            this.workspaceRoot = root;
+            WireLog.event(logTag, "open workspace=" + root);
 
             String java = findJava();
-            String jar = findLspJar(workspaceRoot);
+            String jar = findLspJar(root);
             if (jar == null) {
                 sendWs(error("mini-lsp jar not found; build it with 'make lsp'"));
                 return;
             }
 
             ProcessBuilder pb = new ProcessBuilder(java, "-jar", jar);
-            pb.directory(new java.io.File(workspaceRoot.toString()));
+            pb.directory(new java.io.File(root.toString()));
             applyCorelibEnv(pb.environment());
             process = pb.start();
             lspIn = process.getOutputStream();
@@ -67,7 +81,7 @@ final class LspBridge {
             // workspace root and passes corelib back as initializationOptions.
             String corelib = pb.environment().get("MINI_CORELIB");
             String workspaceMessage = "{\"jsonrpc\":\"2.0\",\"method\":\"rio/workspace\",\"params\":{\"root\":\""
-                    + jsonEscape(workspaceRoot.toString()) + "\"";
+                    + jsonEscape(root.toString()) + "\"";
             if (corelib != null && !corelib.isBlank()) {
                 workspaceMessage += ",\"corelib\":\"" + jsonEscape(corelib) + "\"";
             }

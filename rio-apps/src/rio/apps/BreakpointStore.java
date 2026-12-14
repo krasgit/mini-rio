@@ -78,6 +78,20 @@ public final class BreakpointStore {
         }
     }
 
+    /** Re-point at a new workspace root (hot workspace switch). */
+    public synchronized void reinit(Path root) {
+        this.workspaceRoot = root == null ? null : root.toAbsolutePath().normalize();
+        this.directory = this.workspaceRoot == null ? null : this.workspaceRoot.resolve(".rio-debug");
+        synchronized (byPath) {
+            byPath.clear();
+            load();
+        }
+        for (Runnable l : structureListeners) {
+            try { l.run(); } catch (RuntimeException ignored) { }
+        }
+        notifyState();
+    }
+
     /** Structural change (add/remove/toggle/condition): gdb must be resynchronized. */
     public void addListener(Runnable l) { if (l != null) structureListeners.add(l); }
     public void removeListener(Runnable l) { structureListeners.remove(l); }

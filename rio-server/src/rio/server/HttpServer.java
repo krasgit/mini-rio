@@ -34,15 +34,31 @@ public class HttpServer {
 
     private final int port;
     private final Path staticRoot;
-    private final Path workspaceRoot;
+    private volatile Path workspaceRoot;
     private final String passcode; // "" = auth disabled, anyone can connect
     private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final RecentWorkspaces recent = new RecentWorkspaces();
 
     public HttpServer(int port, Path staticRoot, Path workspaceRoot, String passcode) {
         this.port = port;
         this.staticRoot = staticRoot;
         this.workspaceRoot = workspaceRoot;
         this.passcode = passcode == null ? "" : passcode;
+        this.recent.add(this.workspaceRoot.toString());
+    }
+
+    public Path workspaceRoot() { return workspaceRoot; }
+    public RecentWorkspaces recent() { return recent; }
+
+    public synchronized Path switchWorkspace(String path) throws IOException {
+        if (path == null || path.isBlank()) throw new IOException("empty path");
+        Path next = Paths.get(path).toAbsolutePath().normalize();
+        if (!Files.exists(next) || !Files.isDirectory(next)) {
+            throw new IOException("not a directory: " + next);
+        }
+        this.workspaceRoot = next;
+        this.recent.add(next.toString());
+        return next;
     }
 
     public void start() throws IOException {
@@ -91,9 +107,9 @@ public class HttpServer {
                 String clientId = WebSocketServer.queryParam(requestLine, "client");
                 if (WebSocketServer.handshake(headers, out)) {
                     if ("/lsp".equals(requestPath(target))) {
-                        new LspBridge(socket, workspaceRoot).run();
+                        new LspBridge(socket, HttpServer.this).run();
                     } else {
-                        new RioSession(socket, workspaceRoot, clientId).run();
+                        new RioSession(socket, HttpServer.this, clientId).run();
                     }
                 }
                 socket.close();
