@@ -77,6 +77,7 @@ public final class UiParser {
             }
         }
         d.normalize();
+        d.applyLayouts();
         return d;
     }
 

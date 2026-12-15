@@ -367,6 +367,124 @@ public final class UiDocument {
         return c;
     }
 
+    /** Re-arranges the children of every container that has a layout. */
+    public void applyLayouts() { UiLayout.apply(this); }
+
+    /**
+     * Puts widgets into a container (0 = form) at a position among its children on one page, e.g. after a
+     * drag into a layout. Their geometry is then set by the next {@link #applyLayouts}.
+     */
+    public void placeAt(List<UiComponent> roots, int parent, int page, int index) {
+        for (UiComponent c : roots) reparent(c, parent, page, absX(c), absY(c));
+        UiComponent box = parent == 0 ? form : byId(parent);
+        int pg = roots.isEmpty() ? page : roots.get(0).page();
+        Set<Integer> moving = new HashSet<>();
+        for (UiComponent c : roots) moving.add(Integer.valueOf(c.id()));
+        List<Integer> samePage = new ArrayList<>(), otherPages = new ArrayList<>();
+        for (UiComponent c : widgets) {
+            if (c.parentId() != box.id() || moving.contains(Integer.valueOf(c.id()))) continue;
+            (c.page() == pg ? samePage : otherPages).add(Integer.valueOf(c.id()));
+        }
+        int at = Math.max(0, Math.min(index, samePage.size()));
+        List<Integer> ordered = new ArrayList<>(samePage.subList(0, at));
+        for (UiComponent c : roots) ordered.add(Integer.valueOf(c.id()));
+        ordered.addAll(samePage.subList(at, samePage.size()));
+        java.util.Map<Integer, List<Integer>> kids = new java.util.HashMap<>();
+        for (UiComponent c : widgets) {
+            Integer key = Integer.valueOf(c.parentId());
+            List<Integer> l = kids.get(key);
+            if (l == null) { l = new ArrayList<>(); kids.put(key, l); }
+            l.add(Integer.valueOf(c.id()));
+        }
+        List<Integer> mine = new ArrayList<>(otherPages);
+        mine.addAll(ordered);
+        kids.put(Integer.valueOf(box.id()), mine);
+        rebuildOrder(kids);
+    }
+
+    /** A borderless, titleless GroupBox: what "Lay Out" creates around a selection (Qt's layout item). */
+    public static boolean isLayoutWrapper(UiComponent c) {
+        return c != null && c.type().equals("GroupBox") && !c.getBool("border") && c.get("title").isEmpty();
+    }
+
+    /**
+     * Wraps sibling widgets in a new borderless GroupBox with the given layout, sized to their bounding box.
+     * Children go in in the order they appear on screen. Returns the new container.
+     */
+    public UiComponent wrapInLayout(Collection<Integer> ids, String kind) {
+        List<UiComponent> roots = roots(ids);
+        if (roots.isEmpty()) throw new IllegalArgumentException("nothing selected");
+        int parent = roots.get(0).parentId(), page = roots.get(0).page();
+        for (UiComponent c : roots) {
+            if (c.parentId() != parent || c.page() != page) throw new IllegalArgumentException("select widgets that have the same parent");
+        }
+        int l = Integer.MAX_VALUE, t = Integer.MAX_VALUE, r = Integer.MIN_VALUE, b = Integer.MIN_VALUE;
+        for (UiComponent c : roots) {
+            l = Math.min(l, absX(c)); t = Math.min(t, absY(c));
+            r = Math.max(r, absX(c) + c.width()); b = Math.max(b, absY(c) + c.height());
+        }
+        // visual order: rows top to bottom (a widget starting above the middle of the row's first one is in that row)
+        List<UiComponent> byY = new ArrayList<>(roots);
+        byY.sort((p1, p2) -> Integer.compare(absY(p1), absY(p2)));
+        List<List<UiComponent>> rows = new ArrayList<>();
+        for (UiComponent c : byY) {
+            List<UiComponent> last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+            if (last != null && absY(c) < absY(last.get(0)) + last.get(0).height() / 2) last.add(c);
+            else { List<UiComponent> nr = new ArrayList<>(); nr.add(c); rows.add(nr); }
+        }
+        List<UiComponent> ordered = new ArrayList<>();
+        int cols = 1;
+        if (kind.equals("horizontal")) {
+            ordered.addAll(roots);
+            ordered.sort((p1, p2) -> Integer.compare(absX(p1), absX(p2)));
+        } else if (kind.equals("vertical")) {
+            ordered.addAll(byY);
+        } else {
+            for (List<UiComponent> row : rows) {
+                row.sort((p1, p2) -> Integer.compare(absX(p1), absX(p2)));
+                ordered.addAll(row);
+                cols = Math.max(cols, row.size());
+            }
+        }
+        UiComponent box = parentOf(roots.get(0));
+        int px = box == null ? 0 : absX(box), py = box == null ? 0 : absY(box);
+        UiComponent w = addTo("GroupBox", parent, page, l - px, t - py);
+        String base = kind.equals("horizontal") ? "horizontalLayout" : kind.equals("vertical") ? "verticalLayout" : "gridLayout";
+        w.setRaw("name", freeName(base));
+        w.setRaw("title", "");
+        w.setRaw("border", "false");
+        w.setRaw("margin", "0");
+        w.setRaw("layout", kind);
+        w.setRaw("columns", String.valueOf(cols));
+        // Never smaller than what the contents need, or the layout would squeeze them below their height.
+        int sp = w.getInt("spacing"), needH;
+        if (kind.equals("horizontal")) {
+            needH = 0;
+            for (UiComponent c : ordered) needH = Math.max(needH, c.spec().defH);
+        } else if (kind.equals("vertical")) {
+            needH = sp * (ordered.size() - 1);
+            for (UiComponent c : ordered) needH += c.spec().defH;
+        } else {
+            needH = sp * ((ordered.size() + cols - 1) / cols - 1);
+            for (int i = 0; i < ordered.size(); i += cols) {
+                int rowH = 0;
+                for (int k = i; k < Math.min(ordered.size(), i + cols); k++) rowH = Math.max(rowH, ordered.get(k).spec().defH);
+                needH += rowH;
+            }
+        }
+        w.setBounds(l - px, t - py, r - l, Math.max(b - t, needH));
+        for (UiComponent c : ordered) reparent(c, w.id(), 0, absX(c), absY(c));
+        return w;
+    }
+
+    /** Removes a layout wrapper, leaving its children where they are on screen. */
+    public void unwrap(UiComponent wrapper) {
+        List<UiComponent> kids = new ArrayList<>();
+        for (UiComponent c : widgets) if (c.parentId() == wrapper.id()) kids.add(c);
+        for (UiComponent c : kids) reparent(c, wrapper.parentId(), wrapper.page(), absX(c), absY(c));
+        widgets.remove(wrapper);
+    }
+
     /** Sets the page of a TabWidget child (moves it to another tab). */
     public void setPage(UiComponent c, int page) {
         UiComponent p = parentOf(c);
@@ -449,6 +567,7 @@ public final class UiDocument {
             if (c.parentId() != 0) n.setParent(idMap.get(Integer.valueOf(c.parentId())).intValue(), c.page());
             widgets.add(n);
         }
+        applyLayouts();
     }
 
     /** Names must be unique; used by the parser and tests. */

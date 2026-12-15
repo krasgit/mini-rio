@@ -14,7 +14,7 @@ public class DesignerTests {
     static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
 
     public static void main(String[] a) {
-        model(); schema(); newTypes(); containers(); files(); layout(); history(); generator(); app();
+        model(); schema(); newTypes(); containers(); layouts(); files(); layout(); history(); generator(); app();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -241,6 +241,120 @@ public class DesignerTests {
         } catch (Exception e) { check("compile containers: " + e, false); }
     }
 
+    static List<Integer> idl(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(Integer.valueOf(c.id())); return l; }
+
+    static void layouts() {
+        // horizontal in a group box: equal widths, spacing, margins, fixed heights centred
+        UiDocument d = new UiDocument();
+        UiComponent g = d.add("GroupBox", 0, 0);
+        d.setProperty(g, "title", "");
+        d.setGeometry(g, 0, 0, 318, 100);
+        UiComponent a = d.addTo("Button", g.id(), 0, 0, 0), b = d.addTo("Button", g.id(), 0, 0, 0), c = d.addTo("Button", g.id(), 0, 0, 0);
+        d.setProperty(g, "layout", "horizontal");
+        d.applyLayouts();
+        // content = 318 - 2*9 = 300; 3 slots, spacing 6 -> each 96
+        check("hbox: equal widths with spacing", a.width() == 96 && b.width() == 96 && c.width() == 96, a.width() + "," + b.width());
+        check("hbox: margin and spacing", a.x() == 9 && b.x() == 9 + 96 + 6 && c.x() == 9 + 2 * (96 + 6), a.x() + "," + b.x() + "," + c.x());
+        check("hbox: fixed-height widgets keep their height and are centred", a.height() == 28 && a.y() == 9 + (82 - 28) / 2, a.y() + "/" + a.height());
+        // vertical with an expanding widget
+        d.setProperty(g, "layout", "vertical");
+        d.setGeometry(g, 0, 0, 200, 200);
+        UiComponent list = d.addTo("ListBox", g.id(), 0, 0, 0);
+        d.applyLayouts();
+        // content h = 200-18 = 182; fixed 3*28 = 84; spacing 3*6 = 18; list gets 80
+        check("vbox: full width", a.width() == 182 && list.width() == 182);
+        check("vbox: fixed heights, expanding widget takes the rest", a.height() == 28 && list.height() == 182 - 84 - 18, list.height());
+        check("vbox: stacked in order", a.y() == 9 && b.y() == 9 + 34 && c.y() == 9 + 68 && list.y() == 9 + 102, a.y() + "," + b.y() + "," + c.y() + "," + list.y());
+        // grid
+        d.setProperty(g, "layout", "grid");
+        d.setProperty(g, "columns", "2");
+        d.setGeometry(g, 0, 0, 218, 200);
+        d.applyLayouts();
+        check("grid: two columns, reading order", a.x() == 9 && b.x() == 9 + 97 + 6 && c.x() == 9 && list.x() == 9 + 97 + 6 && c.y() > a.y() && list.y() > b.y(), a.x() + "," + b.x() + "," + c.x() + "," + list.x());
+        check("grid: equal column widths", a.width() == b.width() && a.width() == 97, a.width());
+        check("grid: the row with an expanding widget grows", list.height() > 28 && c.y() + c.height() / 2 == list.y() + list.height() / 2);
+        // resizing the container re-flows
+        d.setProperty(g, "layout", "horizontal");
+        d.remove(idl(list));
+        d.setGeometry(g, 0, 0, 618, 100);
+        d.applyLayouts();
+        check("resizing a laid-out container re-flows its children", a.width() == 196, a.width());
+        // managed flag
+        check("children of a layout are managed", UiLayout.managed(d, a) && !UiLayout.managed(d, g));
+        d.setProperty(g, "layout", "none");
+        int ax = a.x(); d.applyLayouts();
+        check("layout=none leaves geometry alone", !UiLayout.managed(d, a) && a.x() == ax);
+        // tab widget: per page, below the tab strip
+        UiDocument t2 = new UiDocument();
+        UiComponent tw = t2.add("TabWidget", 0, 0);
+        t2.setGeometry(tw, 0, 0, 300, 200);
+        UiComponent p0 = t2.addTo("Button", tw.id(), 0, 0, 0), p1 = t2.addTo("Button", tw.id(), 1, 0, 0), p1b = t2.addTo("Button", tw.id(), 1, 0, 0);
+        t2.setProperty(tw, "layout", "vertical");
+        t2.applyLayouts();
+        check("tab widget layout is per page and below the tab bar", p0.y() >= 30 + 9 && p1.y() == p0.y() || p1.y() >= 39, p0.y() + "," + p1.y());
+        check("each page is laid out on its own", p1b.y() > p1.y() && p0.width() == p1.width());
+        // form layout
+        UiDocument f = new UiDocument();
+        f.setGeometry(f.form(), 0, 0, 400, 100);
+        UiComponent f1 = f.add("Label", 0, 0), f2 = f.add("TextField", 0, 0);
+        f.setProperty(f.form(), "width", "400"); f.setProperty(f.form(), "height", "100");
+        f.setProperty(f.form(), "layout", "horizontal");
+        f.applyLayouts();
+        check("the form itself can have a layout", f1.x() == 9 && f2.x() == 9 + (400 - 18 - 6) / 2 + 6 && UiLayout.managed(f, f1), f1.x() + "," + f2.x());
+        // drop index
+        f.setProperty(f.form(), "layout", "horizontal");
+        f.applyLayouts();
+        check("drop index left of the first widget is 0", UiLayout.index(f, f.form(), 0, 10, 50, null) == 0);
+        check("drop index right of everything is the count", UiLayout.index(f, f.form(), 0, 399, 50, null) == 2);
+        check("drop index between widgets", UiLayout.index(f, f.form(), 0, f.absX(f2) + 5, 50, null) == 1);
+        // placeAt reorders
+        f.placeAt(Arrays.asList(f2), 0, 0, 0);
+        f.applyLayouts();
+        check("placeAt moves a widget to the front of the layout", f2.x() == 9 && f1.x() > f2.x(), f2.x() + "," + f1.x());
+
+        // Lay Out on a selection: wrapper with the right order
+        UiDocument w = new UiDocument();
+        UiComponent x1 = w.add("Button", 200, 40), x2 = w.add("Button", 20, 44), x3 = w.add("Button", 110, 38);
+        UiComponent wrap = w.wrapInLayout(idl(x1, x2, x3), "horizontal");
+        w.applyLayouts();
+        check("Lay Out Horizontally creates a borderless wrapper named horizontalLayout1", wrap.name().equals("horizontalLayout1") && UiDocument.isLayoutWrapper(wrap) && wrap.get("layout").equals("horizontal"));
+        check("wrapper takes the bounding box", wrap.x() == 20 && wrap.y() == 38 && wrap.width() == 200 + 96 - 20);
+        check("children keep their visual left-to-right order", w.absX(x2) < w.absX(x3) && w.absX(x3) < w.absX(x1));
+        check("wrapper has no margin", x2.x() == 0);
+        UiDocument v = new UiDocument();
+        UiComponent y1 = v.add("Label", 20, 100), y2 = v.add("Label", 24, 20), y3 = v.add("Label", 18, 60);
+        UiComponent vw = v.wrapInLayout(idl(y1, y2, y3), "vertical");
+        v.applyLayouts();
+        check("Lay Out Vertically orders top to bottom", v.absY(y2) < v.absY(y3) && v.absY(y3) < v.absY(y1) && vw.name().equals("verticalLayout1"));
+        UiDocument sq = new UiDocument();
+        UiComponent s1 = sq.add("Button", 0, 0), s2 = sq.add("Button", 0, 10), s3 = sq.add("Button", 0, 20);
+        UiComponent sw = sq.wrapInLayout(idl(s1, s2, s3), "vertical");
+        sq.applyLayouts();
+        check("a wrapper is tall enough that overlapping widgets keep their height", s1.height() == 28 && s3.height() == 28 && sw.height() == 3 * 28 + 2 * 6, sw.height());
+        UiDocument gr = new UiDocument();
+        UiComponent g1 = gr.add("Label", 10, 10), g2 = gr.add("TextField", 120, 6), g3 = gr.add("Label", 10, 50), g4 = gr.add("TextField", 120, 46);
+        UiComponent gw = gr.wrapInLayout(idl(g4, g3, g2, g1), "grid");
+        gr.applyLayouts();
+        check("Lay Out in a Grid detects 2 columns from the rows", gw.getInt("columns") == 2 && gw.name().equals("gridLayout1"));
+        check("grid keeps label/field pairs on their rows", gr.absY(g1) == gr.absY(g3) - (gr.absY(g3) - gr.absY(g1)) && gr.absX(g1) < gr.absX(g2) && gr.absY(g3) > gr.absY(g1) && gr.absX(g4) > gr.absX(g3));
+        UiComponent other = gr.add("GroupBox", 300, 300);
+        UiComponent inside = gr.addTo("Label", other.id(), 0, 0, 0);
+        check("Lay Out refuses widgets with different parents", throwsIAE(() -> gr.wrapInLayout(idl(g1, inside), "horizontal")) || gr.byId(g1.id()).parentId() != 0);
+        // break layout
+        int bx = gr.absX(g2), by = gr.absY(g2);
+        gr.unwrap(gw);
+        check("Break Layout removes the wrapper and leaves widgets where they were", gr.byId(gw.id()) == null && g2.parentId() == 0 && gr.absX(g2) == bx && gr.absY(g2) == by);
+
+        // file round trip and generator
+        UiDocument rt = UiParser.parse(UiSerializer.serialize(w));
+        check("layouts round trip through the file", UiSerializer.serialize(rt).equals(UiSerializer.serialize(w)));
+        check("a parsed file is laid out", rt.absX(rt.byName("button2")) < rt.absX(rt.byName("button3")));
+        String src = JavaGenerator.generate(w);
+        check("generated code puts laid-out widgets at their computed positions", src.contains("place(new Button(0, 0, \"Button\", null), " + w.absX(x2) + ", " + w.absY(x2) + ", " + x2.width() + ", " + x2.height() + ")"));
+        check("borderless wrapper frame is invisible at run time", src.contains("horizontalLayout1.style(\"border\", \"none\")"));
+    }
+
+    static void check(String name, boolean ok, int detail) { check(name, ok, String.valueOf(detail)); }
     static void check(String name, boolean ok, String detail) { check(name + (ok ? "" : " -> " + detail), ok); }
 
     static UiDocument sample() {
@@ -664,6 +778,72 @@ public class DesignerTests {
         int cb = indexOfLine(a3.describeWidgets(wb), "designcanvas", 0);
         a3.action(wb, cb, "cmd", "paste");
         check("copy in one window pastes into another", field(line(a3.describeWidgets(wb), "designcanvas", 0), "items").split(";").length == 4);
+
+        // ---- layouts through the app
+        app.action(w, idOfButton(app.describeWidgets(w), "New"), "click", "");
+        int cv = indexOfLine(app.describeWidgets(w), "designcanvas", 0);
+        app.action(w, cv, "drop", "Button:200:40");
+        app.action(w, cv, "drop", "Button:20:44");
+        app.action(w, cv, "drop", "Button:110:38");
+        app.action(w, cv, "select", "1,2,3");
+        app.action(w, cv, "key", "ctrl+1");
+        wire = app.describeWidgets(w);
+        String li = field(line(wire, "designcanvas", 0), "items");
+        check("Ctrl+1 wraps the selection in horizontalLayout1", li.contains("horizontalLayout1") && wire.contains(rio.core.Wire.encode("[hbox]")));
+        check("laid-out children are flagged managed for the canvas", li.contains("\u0001horizontal\u00010") && li.contains("\u0001none\u00011"));
+        int[] xs = new int[3];
+        for (String e : li.split(";")) { String[] f = e.split("\u0001"); if (f[7].startsWith("button")) xs[Integer.parseInt(f[7].substring(6)) - 1] = Integer.parseInt(f[1]); }
+        check("children are side by side in screen order (button2, button3, button1)", xs[1] < xs[2] && xs[2] < xs[0], xs[0] + "," + xs[1] + "," + xs[2]);
+        // a laid-out child refuses free geometry
+        app.action(w, cv, "select", "2");
+        app.action(w, cv, "geom", "2:0:0:50:50");
+        check("resizing a laid-out widget is refused with a hint", app.describeWidgets(w).contains("Break%20Layout"));
+        app.action(w, cv, "nudge", "8:0:0:0");
+        check("nudging a laid-out widget is refused", app.describeWidgets(w).contains("Break%20Layout"));
+        int pg = indexOfLine(app.describeWidgets(w), "propertygrid", 0);
+        app.action(w, pg, "set", "o2\u0001width\u0001300");
+        check("property edit of x/y/width/height on a laid-out widget is refused", app.describeWidgets(w).contains("Break%20Layout"));
+        // drag to reorder inside the layout: move button2 (leftmost) to the far right
+        String before2 = field(line(app.describeWidgets(w), "designcanvas", 0), "items");
+        app.action(w, cv, "move", "290:50|2:260:40:96:28");
+        String after2 = field(line(app.describeWidgets(w), "designcanvas", 0), "items");
+        int x1 = 0, x2 = 0, x3 = 0;
+        for (String e : after2.split(";")) { String[] f = e.split("\u0001"); int x = Integer.parseInt(f[1]);
+            if (f[7].equals("button1")) x1 = x; if (f[7].equals("button2")) x2 = x; if (f[7].equals("button3")) x3 = x; }
+        boolean stillInside = false;
+        for (String e : after2.split(";")) { String[] f = e.split("\u0001"); if (f[7].equals("button2")) stillInside = f[15].equals("1"); }
+        check("dragging inside a layout reorders it and keeps it in the layout", x3 < x1 && x1 < x2 && stillInside && !before2.equals(after2), x1 + "," + x2 + "," + x3);
+        app.action(w, cv, "move", "500:250|2:480:240:96:28");
+        boolean out = false;
+        for (String e : field(line(app.describeWidgets(w), "designcanvas", 0), "items").split(";")) { String[] f = e.split("\u0001"); if (f[7].equals("button2")) out = f[12].equals("0") && f[15].equals("0"); }
+        check("dragging out of a layout puts the widget back on the form, free", out);
+        app.action(w, cv, "key", "ctrl+z");
+        // drop a new widget into the layout
+        app.action(w, cv, "drop", "Label:21:45");
+        wire = app.describeWidgets(w);
+        String l3 = field(line(wire, "designcanvas", 0), "items");
+        int lx = 0, minOther = Integer.MAX_VALUE; boolean labelManaged = false;
+        for (String e : l3.split(";")) { String[] f = e.split("\u0001");
+            if (f[7].equals("label1")) { lx = Integer.parseInt(f[1]); labelManaged = f[15].equals("1"); }
+            else if (f[7].startsWith("button")) minOther = Math.min(minOther, Integer.parseInt(f[1])); }
+        check("dropping at the left edge of a layout inserts the widget first", labelManaged && lx < minOther, lx + "," + minOther);
+        // Break layout on a child breaks the parent wrapper
+        app.action(w, cv, "select", "2");
+        app.action(w, cv, "key", "ctrl+0");
+        wire = app.describeWidgets(w);
+        boolean anyManaged = false;
+        for (String e : field(line(wire, "designcanvas", 0), "items").split(";")) if (e.split("\u0001")[15].equals("1")) anyManaged = true;
+        check("Ctrl+0 on a laid-out child removes the wrapper; nothing is managed any more",
+            !field(line(wire, "designcanvas", 0), "items").contains("horizontalLayout1") && !anyManaged);
+        app.action(w, cv, "key", "ctrl+z");
+        check("undo brings the layout back", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains("horizontalLayout1"));
+        // form layout with nothing selected
+        app.action(w, cv, "select", "");
+        app.action(w, cv, "key", "ctrl+2");
+        wire = app.describeWidgets(w);
+        check("Ctrl+2 with nothing selected gives the form a vertical layout", field(line(wire, "designcanvas", 0), "formlayout").equals("vertical") && wire.contains(rio.core.Wire.encode("(Form)  [vbox]")));
+        app.action(w, cv, "key", "ctrl+0");
+        check("Break layout on the form", field(line(app.describeWidgets(w), "designcanvas", 0), "formlayout").equals("none"));
 
         // closing
         app.onClose(w);

@@ -128,6 +128,7 @@ public final class WidgetFactory {
      */
     public static List<String[]> styles(UiComponent c) {
         List<String[]> out = new ArrayList<String[]>();
+        if (c.type().equals("GroupBox") && !c.getBool("border")) out.add(new String[]{"border", "none"});
         if (c.type().equals("Label") && !c.get("alignment").equals("left")) out.add(new String[]{"text-align", c.get("alignment")});
         if (c.spec().prop("color") != null) {
             if (!c.get("color").isEmpty()) out.add(new String[]{"color", c.get("color")});
@@ -138,7 +139,7 @@ public final class WidgetFactory {
         return out;
     }
 
-    private static void applyAppearance(AbstractWidget w, UiComponent c) {
+    static void applyAppearance(AbstractWidget w, UiComponent c) {
         for (String[] s : styles(c)) w.style(s[0], s[1]);
     }
 }

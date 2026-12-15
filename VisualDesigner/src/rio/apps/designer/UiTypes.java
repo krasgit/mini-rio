@@ -80,6 +80,13 @@ public final class UiTypes {
         B text(String key, String label, String def) { return add(key, label, "Text", Kind.TEXT, def, 0, 0); }
         B editable(String key) { this.textKey = key; return this; }
         B container() { this.container = true; return this; }
+        /** Qt-style layout of the direct children: none (absolute), horizontal, vertical or grid. */
+        B layout() {
+            add("layout", "layout", "Layout", Kind.CHOICE, "none", 0, 0, "none", "horizontal", "vertical", "grid");
+            add("spacing", "spacing (px)", "Layout", Kind.INT, "6", 0, 200);
+            add("margin", "margin (px)", "Layout", Kind.INT, "9", 0, 200);
+            return add("columns", "columns (grid)", "Layout", Kind.INT, "2", 1, 20);
+        }
         B appearance() {
             add("color", "color", "Appearance", Kind.COLOR, "", 0, 0);
             add("background", "background", "Appearance", Kind.COLOR, "", 0, 0);
@@ -93,11 +100,12 @@ public final class UiTypes {
 
     static {
         put(new B("GroupBox", "Containers", "▢", "groupBox", 220, 140, 40, 40).object().geometry(true).container()
-            .text("title", "title", "Group").editable("title").build());
+            .text("title", "title", "Group").editable("title")
+            .add("border", "border", "Frame", Kind.BOOL, "true", 0, 0).layout().build());
         put(new B("TabWidget", "Containers", "⊓", "tabWidget", 300, 200, 80, 60).object().geometry(true).container()
             .add("items", "tabs (comma separated)", "Items", Kind.LIST, "Tab 1,Tab 2", 0, 0)
             .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
-            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).build());
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).layout().build());
         put(new B("Button", "Buttons", "▭", "button", 96, 28, 16, 12).object().geometry(true)
             .text("text", "text", "Button").editable("text")
             .add("enabled", "enabled", "State", Kind.BOOL, "true", 0, 0)
@@ -154,7 +162,7 @@ public final class UiTypes {
             .text("title", "windowTitle", "Form")
             .add("grid", "gridSize (px)", "Grid", Kind.INT, "8", 1, 64)
             .add("showGrid", "showGrid", "Grid", Kind.BOOL, "true", 0, 0)
-            .add("snap", "snapToGrid", "Grid", Kind.BOOL, "true", 0, 0).build();
+            .add("snap", "snapToGrid", "Grid", Kind.BOOL, "true", 0, 0).layout().build();
         // Form class name needs a real default; "name" has def "" in the builder.
     }
 

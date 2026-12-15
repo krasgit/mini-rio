@@ -9,6 +9,11 @@ Qt-Designer-style form designer for Rio. Open it from the Designer icon on the d
   its contents, deleting it deletes them. Click a tab on the canvas to edit that page; a widget on another
   tab is selected (and its tab shown) from the Object Inspector. In the file a child has
   `parent=<name>` (and `page=<n>` in a TabWidget) and x/y relative to the parent.
+- Layouts, as in Qt: select widgets and press **H** / **V** / **Grid** (Ctrl+1 / Ctrl+2 / Ctrl+5) to wrap
+  them in a borderless `horizontalLayout1` / `verticalLayout1` / `gridLayout1`; with nothing selected the
+  form gets the layout, with one container selected that container does. **Break** (Ctrl+0) undoes it.
+  A laid-out widget has no resize handles; dragging it reorders the layout, dragging it out frees it.
+  `spacing`, `margin` and `columns` are in the Property Editor (group Layout).
 - The generated code stays one flat `Panel` with absolute positions; `updatePages()` shows only the
   widgets of each TabWidget's current tab.
 

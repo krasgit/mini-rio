@@ -4,6 +4,7 @@ import rio.apps.designer.JavaGenerator;
 import rio.apps.designer.JavaImport;
 import rio.apps.designer.UiComponent;
 import rio.apps.designer.UiDocument;
+import rio.apps.designer.UiLayout;
 import rio.apps.designer.UiParser;
 import rio.apps.designer.UiSerializer;
 import rio.apps.designer.UiTypes;
@@ -64,6 +65,7 @@ public final class VisualDesignerApp implements App, DomApp {
         Label status;
         Button undo, redo, cut, copy, paste, delete, duplicate, previewBtn, gridBtn, snapBtn;
         WidgetBox box;
+        Button layoutH, layoutV, layoutG, layoutBreak;
         Button viewDesign, viewRio, viewJava;
         final Map<String, Button> layoutButtons = new HashMap<String, Button>();
     }
@@ -137,6 +139,7 @@ public final class VisualDesignerApp implements App, DomApp {
         String before = UiSerializer.serialize(s.doc);
         try {
             edit.run();
+            s.doc.applyLayouts();
         } catch (RuntimeException e) {
             restore(s, before); // leave nothing half applied
             throw e;
@@ -253,7 +256,10 @@ public final class VisualDesignerApp implements App, DomApp {
         int need = (mode == UiDocument.Align.DISTRIBUTE_H || mode == UiDocument.Align.DISTRIBUTE_V) ? 3 : 2;
         if (selected(s).size() < need) { s.msg = "Select at least " + need + " widgets"; return; }
         guarded(s, new Runnable() {
-            public void run() { s.doc.align(s.sel, mode); }
+            public void run() {
+                for (UiComponent c : s.doc.roots(s.sel)) checkFree(s.doc, c);
+                s.doc.align(s.sel, mode);
+            }
         });
     }
 
@@ -301,8 +307,66 @@ public final class VisualDesignerApp implements App, DomApp {
         s.doc.setProperty(f, key, f.getBool(key) ? "false" : "true"); // view setting: not an undo step
     }
 
+    /** Refuses a geometry edit on a widget whose layout places it. */
+    private static void checkFree(UiDocument d, UiComponent c) {
+        if (!UiLayout.managed(d, c)) return;
+        UiComponent p = c.parentId() == 0 ? d.form() : d.byId(c.parentId());
+        throw new IllegalArgumentException(c.name() + " is in a " + p.get("layout") + " layout of " + p.name()
+            + ": use Break Layout to place it freely");
+    }
+
+    /**
+     * Lay Out (Qt): with nothing selected the form gets the layout; one selected container gets it; several
+     * sibling widgets are wrapped in a new borderless group box that has the layout.
+     */
+    private void cmdLayout(final State s, final String kind) {
+        final List<UiComponent> sel = selected(s);
+        guarded(s, new Runnable() {
+            public void run() {
+                if (sel.isEmpty()) {
+                    s.doc.setProperty(s.doc.form(), "layout", kind);
+                } else if (sel.size() == 1 && sel.get(0).isContainer()) {
+                    s.doc.setProperty(sel.get(0), "layout", kind);
+                } else {
+                    UiComponent w = s.doc.wrapInLayout(s.sel, kind);
+                    s.sel = new ArrayList<Integer>();
+                    s.sel.add(Integer.valueOf(w.id()));
+                }
+            }
+        });
+    }
+
+    /** Break Layout: a wrapper made by Lay Out disappears; any other container just loses its layout. */
+    private void cmdBreakLayout(final State s) {
+        final List<UiComponent> sel = selected(s);
+        UiComponent target = sel.isEmpty() ? s.doc.form() : sel.size() == 1 ? sel.get(0) : null;
+        if (target != null && !UiLayout.hasLayout(target)) {
+            UiComponent p = target.id() == 0 ? null : (target.parentId() == 0 ? s.doc.form() : s.doc.byId(target.parentId()));
+            if (p != null && UiLayout.hasLayout(p)) target = p; // a widget inside a layout: break its parent's layout
+        }
+        if (target == null || !UiLayout.hasLayout(target)) { s.msg = "Select a container that has a layout (or nothing, for the form)"; return; }
+        final UiComponent box = target;
+        guarded(s, new Runnable() {
+            public void run() {
+                if (UiDocument.isLayoutWrapper(box)) {
+                    List<UiComponent> kids = new ArrayList<UiComponent>();
+                    for (UiComponent c : s.doc.components()) if (c.parentId() == box.id()) kids.add(c);
+                    s.doc.unwrap(box);
+                    s.sel = new ArrayList<Integer>();
+                    for (UiComponent c : kids) s.sel.add(Integer.valueOf(c.id()));
+                } else {
+                    s.doc.setProperty(box, "layout", "none");
+                }
+            }
+        });
+    }
+
     private void command(State s, String name) {
         if (name.equals("delete")) cmdDelete(s);
+        else if (name.equals("layout-h")) cmdLayout(s, "horizontal");
+        else if (name.equals("layout-v")) cmdLayout(s, "vertical");
+        else if (name.equals("layout-grid")) cmdLayout(s, "grid");
+        else if (name.equals("layout-break")) cmdBreakLayout(s);
         else if (name.equals("cut")) { cmdCopy(s); cmdDelete(s); }
         else if (name.equals("copy")) cmdCopy(s);
         else if (name.equals("paste")) cmdPaste(s);
@@ -332,6 +396,10 @@ public final class VisualDesignerApp implements App, DomApp {
         else if (combo.equals("ctrl+a")) command(s, "select-all");
         else if (combo.equals("ctrl+s")) save(s);
         else if (combo.equals("f4")) command(s, "preview");
+        else if (combo.equals("ctrl+1")) command(s, "layout-h");
+        else if (combo.equals("ctrl+2")) command(s, "layout-v");
+        else if (combo.equals("ctrl+5")) command(s, "layout-grid");
+        else if (combo.equals("ctrl+0")) command(s, "layout-break");
     }
 
     // =====================================================================================
@@ -354,6 +422,7 @@ public final class VisualDesignerApp implements App, DomApp {
                     for (int[] b : boxes) {
                         UiComponent c = s.doc.byId(b[0]);
                         if (c == null || c.id() == 0) continue;
+                        checkFree(s.doc, c);
                         s.doc.setGeometry(c, c.x(), c.y(), b[3], b[4]);
                         s.doc.setAbs(c, b[1], b[2]);
                     }
@@ -372,6 +441,18 @@ public final class VisualDesignerApp implements App, DomApp {
                     UiComponent target = containerAt(s, px, py, moving);
                     int parent = target == null ? 0 : target.id();
                     int page = target == null ? 0 : target.getInt("currentIndex");
+                    UiComponent box = target == null ? s.doc.form() : target;
+                    if (UiLayout.hasLayout(box)) {
+                        // dropping into a layout picks a slot among its children instead of a position
+                        List<UiComponent> roots = new ArrayList<UiComponent>();
+                        for (int[] b : boxes) {
+                            UiComponent c = s.doc.byId(b[0]);
+                            if (c != null && c.id() != 0) { roots.add(c); s.doc.setAbs(c, b[1], b[2]); }
+                        }
+                        int index = UiLayout.index(s.doc, box, page, px, py, moving);
+                        s.doc.placeAt(roots, parent, page, index);
+                        return;
+                    }
                     for (int[] b : boxes) {
                         UiComponent c = s.doc.byId(b[0]);
                         if (c == null || c.id() == 0) continue;
@@ -381,9 +462,26 @@ public final class VisualDesignerApp implements App, DomApp {
             });
         }
 
-        public void drop(String type, int x, int y) {
+        public void drop(final String type, int x, int y) {
             if (!UiTypes.exists(type)) { s.msg = "Unknown widget type " + type; return; }
-            UiComponent target = containerAt(s, x, y, java.util.Collections.<Integer>emptySet());
+            final UiComponent target = containerAt(s, x, y, java.util.Collections.<Integer>emptySet());
+            final UiComponent box = target == null ? s.doc.form() : target;
+            if (UiLayout.hasLayout(box)) {
+                final int page = target == null ? 0 : target.getInt("currentIndex");
+                final int index = UiLayout.index(s.doc, box, page, x, y, null);
+                final int fx = x, fy = y;
+                guarded(s, new Runnable() {
+                    public void run() {
+                        UiComponent c = target == null ? s.doc.add(type, fx, fy) : s.doc.addTo(type, target.id(), page, 0, 0);
+                        List<UiComponent> one = new ArrayList<UiComponent>();
+                        one.add(c);
+                        s.doc.placeAt(one, box.id(), page, index);
+                        s.sel = new ArrayList<Integer>();
+                        s.sel.add(Integer.valueOf(c.id()));
+                    }
+                });
+                return;
+            }
             if (target == null) { add(s, type, x, y); return; }
             addInto(s, type, target, x - s.doc.absX(target), y - s.doc.absY(target));
         }
@@ -392,6 +490,7 @@ public final class VisualDesignerApp implements App, DomApp {
             if (s.sel.isEmpty()) return;
             guarded(s, new Runnable() {
                 public void run() {
+                    for (UiComponent c : s.doc.roots(s.sel)) checkFree(s.doc, c);
                     if (dw != 0 || dh != 0) {
                         for (UiComponent c : selected(s)) s.doc.setGeometry(c, c.x(), c.y(), c.width() + dw, c.height() + dh);
                     } else {
@@ -454,7 +553,10 @@ public final class VisualDesignerApp implements App, DomApp {
         }
         guarded(s, new Runnable() {
             public void run() {
-                for (UiComponent c : targets) s.doc.setProperty(c, key, value);
+                for (UiComponent c : targets) {
+                    if (UiTypes.isCore(key) && !key.equals("name")) checkFree(s.doc, c);
+                    s.doc.setProperty(c, key, value);
+                }
             }
         });
     }
@@ -692,6 +794,12 @@ public final class VisualDesignerApp implements App, DomApp {
         layoutTool(s, t2, "|||", "Distribute horizontally", "dist-h");
         layoutTool(s, t2, "===", "Distribute vertically", "dist-v");
         t2.add(sep(), 0);
+        t2.add(new Label(0, 0, "layout"), 0);
+        s.layoutH = tool(s, t2, "H", "Lay out horizontally (Ctrl+1). Nothing selected: the form", new Runnable() { public void run() { command(s, "layout-h"); } });
+        s.layoutV = tool(s, t2, "V", "Lay out vertically (Ctrl+2). Nothing selected: the form", new Runnable() { public void run() { command(s, "layout-v"); } });
+        s.layoutG = tool(s, t2, "Grid", "Lay out in a grid (Ctrl+5). Nothing selected: the form", new Runnable() { public void run() { command(s, "layout-grid"); } });
+        s.layoutBreak = tool(s, t2, "Break", "Break layout (Ctrl+0)", new Runnable() { public void run() { command(s, "layout-break"); } });
+        t2.add(sep(), 0);
         t2.add(new Label(0, 0, "order"), 0);
         layoutTool(s, t2, "Front", "Bring to front", "front");
         layoutTool(s, t2, "Raise", "Raise one step", "raise");
@@ -773,6 +881,11 @@ public final class VisualDesignerApp implements App, DomApp {
         s.layoutButtons.put(cmd, b);
     }
 
+    private static String layoutTag(UiComponent c) {
+        String k = c.get("layout");
+        return k.equals("horizontal") ? "hbox" : k.equals("vertical") ? "vbox" : "grid " + c.getInt("columns");
+    }
+
     private static String mark(String label, boolean on) { return on ? "[" + label + "]" : label; }
 
     /** Pushes the document into the widgets. Runs before every describe. */
@@ -791,13 +904,14 @@ public final class VisualDesignerApp implements App, DomApp {
             String key = c.spec().textKey;
             items.add(new DesignCanvas.Item(c.id(), s.doc.absX(c), s.doc.absY(c), c.width(), c.height(), c.spec().minW, c.spec().minH,
                     c.name(), c.type(), key != null, key == null ? "" : c.get(key), WidgetFactory.describe(c),
-                    c.parentId(), c.isContainer()));
+                    c.parentId(), c.isContainer(), c.spec().prop("layout") == null ? "none" : c.get("layout"),
+                    UiLayout.managed(s.doc, c)));
         }
         List<Integer> visibleSel = new ArrayList<Integer>();
         for (Integer id : s.sel) if (s.doc.isVisible(s.doc.byId(id.intValue()))) visibleSel.add(id);
         s.canvas.form(form.get("title"), form.width(), form.height(), form.getInt("grid"),
                 form.getBool("showGrid"), form.getBool("snap"))
-                .items(items).selection(visibleSel).preview(s.preview);
+                .items(items).selection(visibleSel).preview(s.preview).formLayout(form.get("layout"));
         s.canvas.style("display", design ? "block" : "none");
         s.box.style("display", design ? "flex" : "none");
 
@@ -811,12 +925,13 @@ public final class VisualDesignerApp implements App, DomApp {
 
         // object inspector
         List<ActionList.Item> tree = new ArrayList<ActionList.Item>();
-        tree.add(ActionList.Item.plain("0", form.name() + "  (Form)"));
+        tree.add(ActionList.Item.plain("0", form.name() + "  (Form)" + (UiLayout.hasLayout(form) ? "  [" + layoutTag(form) + "]" : "")));
         for (UiComponent c : s.doc.components()) {
             StringBuilder ind = new StringBuilder();
             for (int i = s.doc.depth(c); i > 0; i--) ind.append("\u00a0\u00a0\u00a0");
             UiComponent par = s.doc.parentOf(c);
             String where = par != null && par.type().equals("TabWidget") ? "  [tab " + c.page() + "]" : "";
+            if (UiLayout.hasLayout(c)) where += "  [" + layoutTag(c) + "]";
             tree.add(new ActionList.Item(String.valueOf(c.id()), ind + c.name() + "  (" + c.type() + ")" + where, c.spec().icon, "", null));
         }
         s.inspector.setItems(tree);
@@ -844,6 +959,13 @@ public final class VisualDesignerApp implements App, DomApp {
             e.getValue().setEnabled(live && sel.size() >= need);
         }
         s.previewBtn.setLabel(s.preview ? "Edit" : "Preview");
+        boolean canLayout = sel.isEmpty() || sel.size() >= 1;
+        s.layoutH.setEnabled(live && canLayout);
+        s.layoutV.setEnabled(live && canLayout);
+        s.layoutG.setEnabled(live && canLayout);
+        boolean canBreak = sel.isEmpty() ? UiLayout.hasLayout(form)
+            : sel.size() == 1 && (UiLayout.hasLayout(sel.get(0)) || UiLayout.managed(s.doc, sel.get(0)));
+        s.layoutBreak.setEnabled(live && canBreak);
         s.gridBtn.setLabel(mark("Grid", form.getBool("showGrid")));
         s.snapBtn.setLabel(mark("Snap", form.getBool("snap")));
         s.viewDesign.setLabel(mark("Design", s.view == View.DESIGN));
@@ -855,7 +977,8 @@ public final class VisualDesignerApp implements App, DomApp {
         if (line.isEmpty()) {
             if (sel.size() == 1) {
                 UiComponent c = sel.get(0);
-                line = c.name() + "   x " + c.x() + "  y " + c.y() + "   " + c.width() + " x " + c.height();
+                line = c.name() + "   x " + c.x() + "  y " + c.y() + "   " + c.width() + " x " + c.height()
+                    + (UiLayout.managed(s.doc, c) ? "   (placed by layout)" : "");
             } else if (sel.size() > 1) {
                 line = sel.size() + " widgets selected";
             } else {

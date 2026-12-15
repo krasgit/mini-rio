@@ -45,6 +45,8 @@
     ["Center horizontally", "align-hcenter", ""], ["Center vertically", "align-vcenter", ""],
     ["Same width", "same-width", ""], ["Same height", "same-height", ""],
     ["Distribute horizontally", "dist-h", ""], ["Distribute vertically", "dist-v", ""], null,
+    ["Lay out horizontally", "layout-h", "Ctrl+1"], ["Lay out vertically", "layout-v", "Ctrl+2"],
+    ["Lay out in a grid", "layout-grid", "Ctrl+5"], ["Break layout", "layout-break", "Ctrl+0"], null,
     ["Select all", "select-all", "Ctrl+A"], ["Preview", "preview", "F4"]
   ];
 
@@ -102,7 +104,8 @@
         w: parseInt(f[3], 10) || 0, h: parseInt(f[4], 10) || 0,
         minW: parseInt(f[5], 10) || 1, minH: parseInt(f[6], 10) || 1,
         name: dec(f[7]), type: dec(f[8]), editable: f[9] === "1", text: dec(f[10]), line: dec(f[11]),
-        parent: parseInt(f[12], 10) || 0, container: f[13] === "1"
+        parent: parseInt(f[12], 10) || 0, container: f[13] === "1",
+        layout: dec(f[14]) || "none", managed: f[15] === "1"
       });
     });
     return out;
@@ -172,6 +175,7 @@
     st.form.classList.toggle("dz-grid", showGrid && !st.preview);
     st.form.style.backgroundSize = st.grid + "px " + st.grid + "px";
     root.classList.toggle("dz-preview", st.preview);
+    st.form.classList.toggle("dz-has-layout", (dec(wkv.formlayout) || "none") !== "none");
     st.sel = wkv.sel ? wkv.sel.split(",").map((n) => parseInt(n, 10)).filter((n) => !isNaN(n)) : [];
 
     const data = parseItems(wkv.items);
@@ -186,6 +190,8 @@
       }
       wrap._d = item;
       wrap.classList.toggle("dz-container", item.container);
+      wrap.classList.toggle("dz-has-layout", item.layout !== "none");
+      wrap.classList.toggle("dz-managed", item.managed);
       wrap.style.left = item.x + "px"; wrap.style.top = item.y + "px";
       wrap.style.width = item.w + "px"; wrap.style.height = item.h + "px";
       wrap.title = item.name + " (" + item.type + ")";
@@ -232,7 +238,7 @@
     let g = null;
     if (fh) {
       g = { kind: "form", dir: fh.dataset.fh, start: pt, w: st.formW, h: st.formH };
-    } else if (hh && wrap) {
+    } else if (hh && wrap && !wrap._d.managed) {
       const id = parseInt(wrap.dataset.id, 10);
       if (!st.sel.includes(id)) selectLocal(st, [id], true);
       const d = wrap._d;
@@ -531,6 +537,8 @@
       if (st.sel.length) startEdit(st, st.sel[st.sel.length - 1]); else handled = false;
     } else if (k === "F4") {
       sendOp(st, "key", "f4");
+    } else if (ctrl && (k === "1" || k === "2" || k === "5" || k === "0")) {
+      sendOp(st, "key", "ctrl+" + k);
     } else if (ctrl && k.length === 1 && "zycxvdas".indexOf(k.toLowerCase()) >= 0) {
       sendOp(st, "key", "ctrl+" + (e.shiftKey ? "shift+" : "") + k.toLowerCase());
     } else {

@@ -34,19 +34,29 @@ public class DesignCanvas extends AbstractWidget {
         /** Id of the containing item (0 = the form) and whether this item can hold others. */
         public final int parent;
         public final boolean container;
+        /** The item's own layout ("none", "horizontal", "vertical", "grid"), and whether its parent's layout places it. */
+        public final String layout;
+        public final boolean managed;
 
         public Item(int id, int x, int y, int w, int h, int minW, int minH,
                     String name, String type, boolean editable, String text, String line) {
-            this(id, x, y, w, h, minW, minH, name, type, editable, text, line, 0, false);
+            this(id, x, y, w, h, minW, minH, name, type, editable, text, line, 0, false, "none", false);
+        }
+
+        public Item(int id, int x, int y, int w, int h, int minW, int minH,
+                    String name, String type, boolean editable, String text, String line, int parent, boolean container) {
+            this(id, x, y, w, h, minW, minH, name, type, editable, text, line, parent, container, "none", false);
         }
 
         /** x/y are absolute form coordinates. */
         public Item(int id, int x, int y, int w, int h, int minW, int minH,
-                    String name, String type, boolean editable, String text, String line, int parent, boolean container) {
+                    String name, String type, boolean editable, String text, String line, int parent, boolean container,
+                    String layout, boolean managed) {
             this.id = id; this.x = x; this.y = y; this.w = w; this.h = h; this.minW = minW; this.minH = minH;
             this.name = name; this.type = type; this.editable = editable;
             this.text = text == null ? "" : text; this.line = line == null ? "" : line;
             this.parent = parent; this.container = container;
+            this.layout = layout == null ? "none" : layout; this.managed = managed;
         }
     }
 
@@ -74,6 +84,7 @@ public class DesignCanvas extends AbstractWidget {
     private int formW = 480, formH = 320, grid = 8;
     private boolean showGrid = true, snap = true, preview;
     private String title = "Form";
+    private String formLayout = "none";
     private List<Item> items = new ArrayList<Item>();
     private List<Integer> selected = new ArrayList<Integer>();
     private Listener listener;
@@ -88,6 +99,7 @@ public class DesignCanvas extends AbstractWidget {
         return this;
     }
     public DesignCanvas items(List<Item> items) { this.items = items; return this; }
+    public DesignCanvas formLayout(String l) { this.formLayout = l == null ? "none" : l; return this; }
     public DesignCanvas selection(List<Integer> ids) { this.selected = ids; return this; }
     public DesignCanvas preview(boolean on) { this.preview = on; return this; }
     public boolean isPreview() { return preview; }
@@ -105,7 +117,7 @@ public class DesignCanvas extends AbstractWidget {
           .append(" formw=").append(formW).append(" formh=").append(formH)
           .append(" grid=").append(grid).append(" showgrid=").append(showGrid ? 1 : 0)
           .append(" snap=").append(snap ? 1 : 0).append(" preview=").append(preview ? 1 : 0)
-          .append(" title=").append(Wire.encode(title)).append(" sel=");
+          .append(" title=").append(Wire.encode(title)).append(" formlayout=").append(Wire.encode(formLayout)).append(" sel=");
         for (int i = 0; i < selected.size(); i++) {
             if (i > 0) sb.append(',');
             sb.append(selected.get(i).intValue());
@@ -120,7 +132,8 @@ public class DesignCanvas extends AbstractWidget {
               .append(Wire.encode(it.name)).append('\u0001').append(Wire.encode(it.type)).append('\u0001')
               .append(it.editable ? 1 : 0).append('\u0001').append(Wire.encode(it.text)).append('\u0001')
               .append(Wire.encode(it.line)).append('\u0001')
-              .append(it.parent).append('\u0001').append(it.container ? 1 : 0);
+              .append(it.parent).append('\u0001').append(it.container ? 1 : 0).append('\u0001')
+              .append(Wire.encode(it.layout)).append('\u0001').append(it.managed ? 1 : 0);
         }
         sb.append(" style=").append(encodeStyles());
         return sb.toString();
