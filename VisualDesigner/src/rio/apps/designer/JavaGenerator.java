@@ -21,6 +21,7 @@ public final class JavaGenerator {
         if (type.equals("GroupBox")) return "Frame";
         if (type.equals("CodeEditor")) return "CodeEditorWidget";
         if (type.equals("FileTree")) return "FileTreeWidget";
+        if (type.equals("Terminal")) return "TerminalWidget";
         return type;
     }
 
@@ -34,6 +35,8 @@ public final class JavaGenerator {
         if (type.equals("ListBox") && key.equals("onSelect")) return "String item";
         if (type.equals("Tabs") && key.equals("onChange")) return "int index";
         if (type.equals("TabWidget") && key.equals("onChange")) return "int index";
+        if (type.equals("ActivityBar") && key.equals("onSelect")) return "String value";
+        if (type.equals("Terminal") && key.equals("onCommand")) return "String command";
         return null;
     }
 
@@ -529,6 +532,10 @@ public final class JavaGenerator {
             expr = "new StatusBar()";
         } else if (type.equals("Table")) {
             expr = "new Table(0, 0, " + plainList(c.get("columns")) + ", " + rowsExpr(c.get("rows")) + ")";
+        } else if (type.equals("ActivityBar")) {
+            expr = "new ActivityBar(" + quote(c.get("direction")) + ")";
+        } else if (type.equals("Terminal")) {
+            expr = "new TerminalWidget()";
         } else if (type.equals("CodeEditor")) {
             expr = "new CodeEditorWidget(" + c.name() + "Port())";
         } else if (type.equals("FileTree")) {
@@ -561,6 +568,22 @@ public final class JavaGenerator {
         if (type.equals("StatusBar")) {
             for (String s : WidgetFactory.items(c.get("left"))) o.append("        ").append(n).append(".addLeft(").append(quote(s)).append(", \"plain\");\n");
             for (String s : WidgetFactory.items(c.get("right"))) o.append("        ").append(n).append(".addRight(").append(quote(s)).append(", \"plain\");\n");
+        }
+        if (type.equals("ActivityBar")) {
+            for (rio.ui.ActivityBar.Item it : WidgetFactory.activityItems(c.get("items"))) {
+                o.append("        ").append(n).append(".add(").append(JavaGenerator.quote(it.value())).append(", ")
+                 .append(JavaGenerator.quote(it.label())).append(", ").append(JavaGenerator.quote(it.title())).append(");\n");
+            }
+            o.append("        ").append(n).append(".setActive(").append(quote(c.get("active"))).append(");\n");
+            String h = call(c, "onSelect");
+            if (h != null) o.append("        ").append(n).append(".onSelect(value -> this.").append(h).append("(value));\n");
+        }
+        if (type.equals("Terminal")) {
+            o.append("        ").append(n).append(".setTranscript(").append(quote(c.get("transcript"))).append(");\n");
+            o.append("        ").append(n).append(".setPrompt(").append(quote(c.get("prompt"))).append(");\n");
+            o.append("        ").append(n).append(".setCwd(").append(quote(c.get("cwd"))).append(");\n");
+            String h = call(c, "onCommand");
+            if (h != null) o.append("        ").append(n).append(".onCommand(command -> this.").append(h).append("(command));\n");
         }
         if (type.equals("ListBox")) {
             List<String> items = WidgetFactory.items(c.get("items"));

@@ -59,9 +59,11 @@ public class DesignerTests {
     }
 
     static void schema() {
-        check("20 widget types", UiTypes.all().size() == 20);
+        check("22 widget types", UiTypes.all().size() == 22);
         check("has CodeEditor type", UiTypes.exists("CodeEditor"));
         check("has FileTree type", UiTypes.exists("FileTree"));
+        check("has ActivityBar type", UiTypes.exists("ActivityBar"));
+        check("has Terminal type", UiTypes.exists("Terminal"));
         boolean allOk = true;
         for (UiTypes.Spec s : UiTypes.all()) {
             UiDocument d = new UiDocument();
@@ -98,10 +100,22 @@ public class DesignerTests {
         check("statusbar describes left and right items", st.startsWith("statusbar ") && st.contains("Ready") && st.contains("Saved") && st.contains(rio.core.Wire.encode("Ln 3")));
         check("table describes headers and rows", tbl.startsWith("table ") && tbl.contains("headers=Name,Age") && tbl.contains("rows=ann,31;bob,42"));
         UiDocument ide = new UiDocument();
+        UiComponent ab = ide.add("ActivityBar", 0, 0), term = ide.add("Terminal", 0, 100);
+        ide.setProperty(ab, "onSelect", "onActivity");
+        ide.setProperty(term, "transcript", "$ ls\nREADME.md");
+        ide.setProperty(term, "onCommand", "onCommand");
         UiComponent ce = ide.add("CodeEditor", 0, 160), ft = ide.add("FileTree", 260, 160);
+        String abLine = WidgetFactory.describe(ab), termLine = WidgetFactory.describe(term);
         String ceLine = WidgetFactory.describe(ce), ftLine = WidgetFactory.describe(ft);
+        check("ActivityBar describes as the real activity rail", abLine.startsWith("activitybar ") && abLine.contains("dir=column") && abLine.contains("Explorer") && abLine.contains("active=files"));
+        check("Terminal describes as the real terminal widget", termLine.startsWith("terminal ") && termLine.contains("transcript=%24%20ls") && termLine.contains("prompt=%25%20"));
         check("CodeEditor describes as the real code editor widget with demo code", ceLine.startsWith("codeeditor ") && ceLine.contains("lang=java") && ceLine.contains("class%20ZedEditorDemo"));
         check("FileTree describes as the real file tree widget with demo files", ftLine.startsWith("filetree ") && ftLine.contains("ZedEditor.java") && ftLine.contains("ZedEditor.rio-ui"));
+        String ideSrc = JavaGenerator.generate(ide);
+        check("generator: activity rail items and signal", ideSrc.contains("new ActivityBar(\"column\")")
+            && ideSrc.contains(".add(\"files\", \"F\", \"Explorer\")") && ideSrc.contains("protected void onActivity(String value) { }"));
+        check("generator: terminal state and signal", ideSrc.contains("new TerminalWidget()")
+            && ideSrc.contains(".setPrompt(\"% \")") && ideSrc.contains("protected void onCommand(String command) { }"));
         UiDocument back = UiParser.parse(UiSerializer.serialize(d));
         check("new types round trip through the file format", UiSerializer.serialize(back).equals(UiSerializer.serialize(d)));
         String src = JavaGenerator.generate(d);

@@ -1,4 +1,10 @@
 rio-ui 2
-form name=ZedEditor width=920 height=560 title=Zed%20Editor%20%28Designer%20clone%29 grid=8 showGrid=true snap=true layout=horizontal spacing=0 margin=0 columns=2
-widget type=FileTree name=fileTree1 x=0 y=0 width=240 height=560 hPolicy=fixed vPolicy=expanding stretch=1
-widget type=CodeEditor name=codeEditor1 x=240 y=0 width=680 height=560 hPolicy=expanding vPolicy=expanding stretch=1
+form name=ZedEditor width=920 height=560 title=Zed%20Editor%20(Designer%20clone) grid=8 showGrid=true snap=true layout=vertical spacing=0 margin=0 columns=2
+widget type=GroupBox name=work x=0 y=0 width=920 height=536 hPolicy=expanding vPolicy=expanding stretch=1 title= border=false layout=horizontal spacing=0 margin=0 columns=2
+widget type=ActivityBar parent=work name=activityBar1 x=0 y=0 width=52 height=536 hPolicy=fixed vPolicy=expanding stretch=1 direction=column items=files%7CF%7CExplorer%2Csearch%7CS%7CSearch%2Cgit%7CG%7CSource%20Control%2Cchat%7CC%7CChat%2Cdebug%7CD%7CDebugger%2Cagents%7CA%7CAgents active=files onSelect=onActivity
+widget type=GroupBox parent=work name=side x=52 y=0 width=240 height=536 hPolicy=fixed vPolicy=expanding stretch=1 title= border=false layout=vertical spacing=0 margin=0 columns=2
+widget type=FileTree parent=side name=fileTree1 x=0 y=0 width=240 height=536 hPolicy=expanding vPolicy=expanding stretch=1
+widget type=Split parent=work name=body x=292 y=0 width=628 height=536 hPolicy=expanding vPolicy=expanding stretch=1 orientation=vertical firstSize=346 spacing=0
+widget type=CodeEditor parent=body name=codeEditor1 x=0 y=0 width=628 height=346 hPolicy=expanding vPolicy=expanding stretch=1
+widget type=Terminal parent=body name=terminal1 x=0 y=346 width=628 height=190 hPolicy=expanding vPolicy=fixed stretch=1 transcript=rio%20terminal%20%20%C2%B7%20%20%2Fworkspace%0A%24%20ls%20designs%0AMainForm.java%20%20ZedEditor.java%20%20ZedEditor.rio-ui%20%20ZedEditorBase.java%0A%24%20 prompt=%25%20 cwd=%2Fworkspace onCommand=onCommand
+widget type=StatusBar name=status x=0 y=536 width=920 height=24 hPolicy=expanding vPolicy=fixed stretch=1 left=rio%2Cfiles right=UTF-8%2CKava

@@ -1,6 +1,7 @@
 package rio.apps.designer;
 
 import rio.ui.ActionList;
+import rio.ui.ActivityBar;
 import rio.ui.Button;
 import rio.ui.CodeEditorWidget;
 import rio.ui.Checkbox;
@@ -16,6 +17,7 @@ import rio.ui.ImageWidget;
 import rio.ui.Slider;
 import rio.ui.StatusBar;
 import rio.ui.Table;
+import rio.ui.TerminalWidget;
 import rio.ui.Tabs;
 import rio.ui.TextBlock;
 import rio.ui.TextField;
@@ -37,6 +39,19 @@ public final class WidgetFactory {
         for (String s : csv.split(",")) {
             String t = s.trim();
             if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    /** Activity bar entries are "value|label|title", separated by commas. */
+    public static List<ActivityBar.Item> activityItems(String csv) {
+        List<ActivityBar.Item> out = new ArrayList<ActivityBar.Item>();
+        for (String s : items(csv)) {
+            String[] f = s.split("\\|", -1);
+            String value = f[0].trim();
+            String label = f.length > 1 && !f[1].trim().isEmpty() ? f[1].trim() : value;
+            String title = f.length > 2 && !f[2].trim().isEmpty() ? f[2].trim() : label;
+            out.add(new ActivityBar.Item(value, label, title));
         }
         return out;
     }
@@ -128,6 +143,15 @@ public final class WidgetFactory {
             w = sb;
         } else if (type.equals("Table")) {
             w = new Table(0, 0, items(c.get("columns")), tableRows(c.get("rows")));
+        } else if (type.equals("ActivityBar")) {
+            ActivityBar bar = new ActivityBar(c.get("direction"));
+            for (ActivityBar.Item it : activityItems(c.get("items"))) bar.add(it);
+            bar.setActive(c.get("active"));
+            w = bar;
+        } else if (type.equals("Terminal")) {
+            String tr = c.get("transcript");
+            if (tr.isEmpty()) tr = DEMO_TERMINAL;
+            w = new TerminalWidget().setTranscript(tr).setPrompt(c.get("prompt")).setCwd(c.get("cwd"));
         } else if (type.equals("CodeEditor")) {
             // Design-time demo: the canvas shows the real Zed editor widget with sample code,
             // so what you arrange here looks exactly like the running app. No real FS is touched.
@@ -147,6 +171,11 @@ public final class WidgetFactory {
     }
 
     /** Demo data for the design canvas only: makes IDE widgets look like the running ZedEditor. */
+    private static final String DEMO_TERMINAL =
+        "rio terminal  ·  /workspace\n"
+        + "$ ls designs\n"
+        + "MainForm.java  ZedEditor.java  ZedEditor.rio-ui  ZedEditorBase.java\n"
+        + "$ ";
     private static final String DEMO_CODE =
         "package rio.apps;\n\n"
         + "import rio.ui.CodeEditorWidget;\n"
@@ -199,9 +228,10 @@ public final class WidgetFactory {
     private static FileTreeWidget.TreeNode demoTree() {
         return new DemoNode("/", "/", true,
             new DemoNode("src", "/src", true,
-                new DemoNode("rio-apps", "/src/rio-apps", true,
-                    new DemoNode("ZedEditor.java", "/src/rio-apps/ZedEditor.java", false),
-                    new DemoNode("IdeApp.java", "/src/rio-apps/IdeApp.java", false))),
+                new DemoNode("rio", "/src/rio", true,
+                    new DemoNode("apps", "/src/rio/apps", true,
+                        new DemoNode("ZedEditor.java", "/src/rio/apps/ZedEditor.java", false),
+                        new DemoNode("IdeApp.java", "/src/rio/apps/IdeApp.java", false)))),
             new DemoNode("designs", "/designs", true,
                 new DemoNode("ZedEditor.rio-ui", "/designs/ZedEditor.rio-ui", false),
                 new DemoNode("ZedEditorBase.java", "/designs/ZedEditorBase.java", false)),

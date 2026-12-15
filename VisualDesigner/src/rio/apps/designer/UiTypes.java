@@ -175,8 +175,18 @@ public final class UiTypes {
 
         // IDE / workbench widgets. They need runtime wiring (Collab port / VFS handlers),
         // so the generated Base class exposes protected hook methods to override in the subclass.
+        put(new B("ActivityBar", "IDE", "▥", "activityBar", 52, 480, 32, 80).object().geometry(true)
+            .add("direction", "direction", "Activity bar", Kind.CHOICE, "column", 0, 0, "column", "row")
+            .add("items", "items (value|label|title, ...)", "Items", Kind.LIST,
+                 "files|F|Explorer,search|S|Search,git|G|Source Control,chat|C|Chat,debug|D|Debugger,agents|A|Agents", 0, 0)
+            .add("active", "active value", "State", Kind.TEXT, "files", 0, 0)
+            .add("onSelect", "onSelect handler", "Signals", Kind.HANDLER, "", 0, 0).build());
         put(new B("CodeEditor", "IDE", "✎", "codeEditor", 520, 360, 120, 80).object().geometry(true).build());
         put(new B("FileTree", "IDE", "▤", "fileTree", 220, 360, 80, 80).object().geometry(true).build());
+        put(new B("Terminal", "IDE", "▣", "terminal", 400, 190, 120, 80).object().geometry(true)
+            .text("transcript", "transcript", "").editable("transcript")
+            .text("prompt", "prompt", "% ").text("cwd", "cwd", "")
+            .add("onCommand", "onCommand handler", "Signals", Kind.HANDLER, "", 0, 0).build());
 
         FORM = new B("Form", "", "▢", "form", 480, 320, 120, 80).object().geometry(false)
             .text("title", "windowTitle", "Form")
@@ -221,7 +231,7 @@ public final class UiTypes {
         "panel", "handlers", "Handlers", "Adapter", "WIDTH", "HEIGHT", "TITLE",
         "toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait", "clone", "finalize",
         "Panel", "Button", "Label", "TextField", "Checkbox", "Dropdown", "RadioGroup", "Slider", "ProgressBar",
-        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "Frame", "TabWidget", "CodeEditorWidget", "FileTreeWidget", "Scene", "Box", "Split", "size", "updatePages", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
+        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "Frame", "TabWidget", "CodeEditorWidget", "FileTreeWidget", "ActivityBar", "TerminalWidget", "Scene", "Box", "Split", "size", "updatePages", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
         "Integer", "Boolean", "Math", "System"));
 
     private static final Pattern DATA_IMAGE = Pattern.compile(

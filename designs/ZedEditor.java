@@ -2,5 +2,16 @@
 // To change the layout, open ZedEditorBase.java in the designer.
 
 public class ZedEditor extends ZedEditorBase {
-    // Set a handler name in the Property Editor (Signals) to get a method to override here.
+    // activityBar1 (ActivityBar.onSelect)
+    @Override
+    protected void onActivity(String value) {
+        // TODO
+    }
+
+    // terminal1 (Terminal.onCommand)
+    @Override
+    protected void onCommand(String command) {
+        // TODO
+    }
+
 }

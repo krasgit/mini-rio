@@ -6,9 +6,15 @@ import java.util.List;
 
 @RioForm(
     "rio-ui 2\n" +
-    "form name=ZedEditor width=920 height=560 title=Zed%20Editor%20(Designer%20clone) grid=8 showGrid=true snap=true layout=horizontal spacing=0 margin=0 columns=2\n" +
-    "widget type=FileTree name=fileTree1 x=0 y=0 width=240 height=560 hPolicy=fixed vPolicy=expanding stretch=1\n" +
-    "widget type=CodeEditor name=codeEditor1 x=240 y=0 width=680 height=560 hPolicy=expanding vPolicy=expanding stretch=1\n")
+    "form name=ZedEditor width=920 height=560 title=Zed%20Editor%20(Designer%20clone) grid=8 showGrid=true snap=true layout=vertical spacing=0 margin=0 columns=2\n" +
+    "widget type=GroupBox name=work x=0 y=0 width=920 height=536 hPolicy=expanding vPolicy=expanding stretch=1 title= border=false layout=horizontal spacing=0 margin=0 columns=2\n" +
+    "widget type=ActivityBar parent=work name=activityBar1 x=0 y=0 width=52 height=536 hPolicy=fixed vPolicy=expanding stretch=1 direction=column items=files%7CF%7CExplorer%2Csearch%7CS%7CSearch%2Cgit%7CG%7CSource%20Control%2Cchat%7CC%7CChat%2Cdebug%7CD%7CDebugger%2Cagents%7CA%7CAgents active=files onSelect=onActivity\n" +
+    "widget type=GroupBox parent=work name=side x=52 y=0 width=240 height=536 hPolicy=fixed vPolicy=expanding stretch=1 title= border=false layout=vertical spacing=0 margin=0 columns=2\n" +
+    "widget type=FileTree parent=side name=fileTree1 x=0 y=0 width=240 height=536 hPolicy=expanding vPolicy=expanding stretch=1\n" +
+    "widget type=Split parent=work name=body x=292 y=0 width=628 height=536 hPolicy=expanding vPolicy=expanding stretch=1 orientation=vertical firstSize=346 spacing=0\n" +
+    "widget type=CodeEditor parent=body name=codeEditor1 x=0 y=0 width=628 height=346 hPolicy=expanding vPolicy=expanding stretch=1\n" +
+    "widget type=Terminal parent=body name=terminal1 x=0 y=346 width=628 height=190 hPolicy=expanding vPolicy=fixed stretch=1 transcript=rio%20terminal%20%20%C2%B7%20%20%2Fworkspace%0A%24%20ls%20designs%0AMainForm.java%20%20ZedEditor.java%20%20ZedEditor.rio-ui%20%20ZedEditorBase.java%0A%24%20 prompt=%25%20 cwd=%2Fworkspace onCommand=onCommand\n" +
+    "widget type=StatusBar name=status x=0 y=536 width=920 height=24 hPolicy=expanding vPolicy=fixed stretch=1 left=rio%2Cfiles right=UTF-8%2CKava\n")
 public class ZedEditorBase {
     public static final String TITLE = "Zed Editor (Designer clone)";
     public static final int WIDTH = 920;
@@ -16,8 +22,18 @@ public class ZedEditorBase {
 
     /** Describe and route actions through this: scene.describeAll(), scene.action(id, op, value). */
     public final Scene scene = new Scene();
+    public final Box work;
+    public final ActivityBar activityBar1;
+    public final Box side;
     public final FileTreeWidget fileTree1;
+    public final Split body;
     public final CodeEditorWidget codeEditor1;
+    public final TerminalWidget terminal1;
+    public final StatusBar status;
+
+    // Signals. Override these in ZedEditor.
+    protected void onActivity(String value) { } // activityBar1 (ActivityBar.onSelect)
+    protected void onCommand(String command) { } // terminal1 (Terminal.onCommand)
 
     // Wiring hooks. Override in ZedEditor.java to connect real backends.
     protected FileTreeWidget.TreeNode fileTree1Root() {
@@ -50,16 +66,54 @@ public class ZedEditorBase {
     }
 
     public ZedEditorBase() {
-        Box form = new Box("row", 0);
+        Box form = new Box("column", 0);
         form.style("box-sizing", "border-box");
+        work = new Box("row", 0);
+        work.style("box-sizing", "border-box");
+        activityBar1 = new ActivityBar("column");
+        activityBar1.add("files", "F", "Explorer");
+        activityBar1.add("search", "S", "Search");
+        activityBar1.add("git", "G", "Source Control");
+        activityBar1.add("chat", "C", "Chat");
+        activityBar1.add("debug", "D", "Debugger");
+        activityBar1.add("agents", "A", "Agents");
+        activityBar1.setActive("files");
+        activityBar1.onSelect(value -> this.onActivity(value));
+        size(activityBar1, "auto", "auto");
+        work.add(activityBar1, 0);
+        activityBar1.style("flex", "0 0 52px");
+        activityBar1.style("width", "52px");
+        side = new Box("column", 0);
+        side.style("box-sizing", "border-box");
         fileTree1 = new FileTreeWidget(fileTree1Root(), path -> this.fileTree1OnOpen(path), fileTree1Handler());
         size(fileTree1, "auto", "auto");
-        form.add(fileTree1, 0);
-        fileTree1.style("flex", "0 0 240px");
-        fileTree1.style("width", "240px");
+        side.add(fileTree1, 1);
+        work.add(side, 0);
+        side.style("flex", "0 0 240px");
+        side.style("width", "240px");
         codeEditor1 = new CodeEditorWidget(codeEditor1Port());
         size(codeEditor1, "auto", "auto");
-        form.add(codeEditor1, 1);
+        terminal1 = new TerminalWidget();
+        terminal1.setTranscript("rio terminal  \u00b7  /workspace\n$ ls designs\nMainForm.java  ZedEditor.java  ZedEditor.rio-ui  ZedEditorBase.java\n$ ");
+        terminal1.setPrompt("% ");
+        terminal1.setCwd("/workspace");
+        terminal1.onCommand(command -> this.onCommand(command));
+        size(terminal1, "auto", "auto");
+        codeEditor1.style("height", "346px");
+        codeEditor1.style("flex", "0 0 346px");
+        body = new Split("column", codeEditor1, 0, terminal1, 1);
+        body.gap(0);
+        work.add(body, 1);
+        form.add(work, 1);
+        status = new StatusBar();
+        status.addLeft("rio", "plain");
+        status.addLeft("files", "plain");
+        status.addRight("UTF-8", "plain");
+        status.addRight("Kava", "plain");
+        size(status, "auto", "auto");
+        form.add(status, 0);
+        status.style("flex", "0 0 24px");
+        status.style("height", "24px");
         scene.setRoot(form);
     }
 
