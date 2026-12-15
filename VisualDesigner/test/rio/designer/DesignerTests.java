@@ -204,68 +204,98 @@ public class DesignerTests {
 
     static void generator() {
         UiDocument d = form();
-        String src;
-        try { src = JavaGenerator.generate(d); } catch (IllegalArgumentException e) { check("generate: " + e.getMessage(), false); return; }
-        check("class named after the form", src.contains("public class LoginForm {"));
+        String src, stub;
+        try { src = JavaGenerator.generate(d); stub = JavaGenerator.generateStub(d); } catch (IllegalArgumentException e) { check("generate: " + e.getMessage(), false); return; }
+        check("base class is named <Form>Base", src.contains("public class LoginFormBase {") && JavaGenerator.baseName(d).equals("LoginFormBase"));
+        check("the design is stored in a @RioForm annotation on the class", src.contains("@RioForm(\n") && src.indexOf("@RioForm(") < src.indexOf("public class LoginFormBase"));
         check("members are public final and named", src.contains("public final Button okButton;") && src.contains("public final ActionList files;")
             && src.contains("public final Dropdown langBox;") && src.contains("public final Panel panel"));
         check("geometry becomes pixel styles", src.contains("place(new Button(0, 0, \"OK \\\"x\\\"\"") && src.contains(", 20, 200, 96, 28);"));
         check("title/size constants escaped", src.contains("TITLE = \"Sign \\\"in\\\" \\\\ \\u0436\"") && src.contains("WIDTH = 500") && src.contains("HEIGHT = 300"));
-        check("one interface method per distinct handler", src.contains("void onOk();") && src.contains("void onRemember(boolean checked);")
-            && src.contains("void onLang(int index);") && src.contains("void onVolume(int value);") && src.contains("void onFile(String item);"));
-        check("same handler with same signature is declared once", src.indexOf("void onOk();") == src.lastIndexOf("void onOk();"));
-        check("adapter implements every handler", src.contains("public void onOk() { }") && src.contains("public void onFile(String item) { }"));
-        check("unbound signals use null, not a stub", src.contains("new Slider(0, 0,") && !src.contains("this.handlers.null"));
+        check("one protected method per distinct signal", src.contains("protected void onOk() { }") && src.contains("protected void onRemember(boolean checked) { }")
+            && src.contains("protected void onLang(int index) { }") && src.contains("protected void onVolume(int value) { }") && src.contains("protected void onFile(String item) { }"));
+        check("a handler used twice with the same signature is declared once", src.indexOf("protected void onOk()") == src.lastIndexOf("protected void onOk()"));
+        check("widgets call the protected methods directly", src.contains("() -> this.onOk()") && src.contains("checked -> this.onRemember(checked)") && !src.contains("handlers"));
+        check("no Handlers interface or Adapter any more", !src.contains("interface Handlers") && !src.contains("Adapter"));
         check("confirm/hotkey/enabled/value applied", src.contains("okButton.confirm(\"Sure?\")") && src.contains("okButton.hotkey(\"Ctrl+Enter\")")
             && src.contains("cancelButton.setEnabled(false)") && src.contains("userEdit.setValue(\"bob\")"));
         check("appearance styles applied", src.contains("heading.style(\"color\", \"#336699\")") && src.contains("heading.style(\"font-size\", \"20px\")")
             && src.contains("heading.style(\"text-align\", \"center\")"));
         check("z-order is the add order", src.indexOf("panel.add(okButton)") < src.indexOf("panel.add(heading)"));
         check("empty items fall back", src.contains("\"en\", \"bg\", \"de\""));
+        check("stub extends the base and overrides every signal with a TODO", stub.contains("public class LoginForm extends LoginFormBase {")
+            && stub.contains("@Override\n    protected void onOk() {") && stub.contains("protected void onFile(String item) {") && stub.contains("// TODO"));
+        check("an empty design gets a stub with a hint, not broken code", JavaGenerator.generateStub(new UiDocument()).contains("extends MainFormBase"));
+
+        // ---- read it back
+        UiDocument back = JavaImport.parse(src);
+        check("round trip: the design survives generate -> import byte for byte", UiSerializer.serialize(back).equals(UiSerializer.serialize(d)));
+        check("round trip keeps names, handlers, z-order and the form", back.byName("okButton").get("onClick").equals("onOk") && back.form().name().equals("LoginForm")
+            && back.components().get(0).name().equals("okButton") && back.form().get("title").equals("Sign \"in\" \\ ж"));
+        check("round trip is stable (generate again gives the same file)", JavaGenerator.generate(back).equals(src));
+        UiDocument edited = back; edited.setProperty(edited.byName("okButton"), "x", "300");
+        check("a changed design generates a changed base class", !JavaGenerator.generate(edited).equals(src) && JavaImport.parse(JavaGenerator.generate(edited)).byName("okButton").x() == 300);
+        String[] bad = {
+            "", "public class X { }", src.replace("@RioForm(", "@RioForm(1 + "), src.replace("public class LoginFormBase", "public class Other"),
+            src.replace("\"rio-ui 2\\n\"", "\"rio-ui 9\\n\""), src.replace("\"rio-ui 2\\n\" +", "\"rio-ui 2\\n\" + +"), src.replace(")\npublic class", "\npublic class"),
+            src + "\n@RioForm(\"x\")", src.replace("\\n\" +", "\\q\" +")
+        };
+        for (int i = 0; i < bad.length; i++) { final String b = bad[i]; check("import rejects damaged file #" + i, throwsIAE(() -> JavaImport.parse(b))); }
+        check("import of null is rejected", throwsIAE(() -> JavaImport.parse(null)));
 
         // two signatures for one handler name
-        UiDocument bad = new UiDocument();
-        UiComponent a = bad.add("Button", 0, 0); bad.setProperty(a, "onClick", "go");
-        UiComponent b = bad.add("Slider", 0, 40); bad.setProperty(b, "onChange", "go");
-        check("conflicting handler signatures are rejected", throwsIAE(() -> JavaGenerator.generate(bad)));
-        check("reserved names cannot be used", throwsIAE(() -> bad.setProperty(a, "name", "panel")) && throwsIAE(() -> bad.setProperty(a, "onClick", "Handlers")));
+        UiDocument bd = new UiDocument();
+        UiComponent a = bd.add("Button", 0, 0); bd.setProperty(a, "onClick", "go");
+        UiComponent b = bd.add("Slider", 0, 40); bd.setProperty(b, "onChange", "go");
+        check("conflicting handler signatures are rejected", throwsIAE(() -> JavaGenerator.generate(bd)) && throwsIAE(() -> JavaGenerator.generateStub(bd)));
+        check("reserved names cannot be used", throwsIAE(() -> bd.setProperty(a, "name", "panel")) && throwsIAE(() -> bd.setProperty(a, "onClick", "Handlers")));
 
-        // compile and run the generated class
+        // ---- compile base + stub + driver, and run: the subclass overrides really receive the signals
         try {
             java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("gen");
-            java.nio.file.Files.write(dir.resolve("LoginForm.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dir.resolve("LoginFormBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String mine = "public class LoginForm extends LoginFormBase {\n"
+                + "  public StringBuilder log = new StringBuilder();\n"
+                + "  @Override protected void onOk() { log.append(\"ok;\"); }\n"
+                + "  @Override protected void onRemember(boolean c) { log.append(\"rem=\" + c + \";\"); }\n"
+                + "  @Override protected void onLang(int i) { log.append(\"lang=\" + i + \";\"); }\n"
+                + "  @Override protected void onVolume(int v) { log.append(\"vol=\" + v + \";\"); }\n"
+                + "  @Override protected void onFile(String s) { log.append(\"file=\" + s + \";\"); }\n}\n";
+            java.nio.file.Files.write(dir.resolve("LoginForm.java"), mine.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dir.resolve("PlainForm.java"), stub.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             String drv = "public class Drive { public static void main(String[] a) {\n"
-                + " final StringBuilder log = new StringBuilder();\n"
-                + " LoginForm f = new LoginForm(new LoginForm.Adapter() {\n"
-                + "   public void onOk() { log.append(\"ok;\"); }\n"
-                + "   public void onRemember(boolean c) { log.append(\"rem=\" + c + \";\"); }\n"
-                + "   public void onLang(int i) { log.append(\"lang=\" + i + \";\"); }\n"
-                + "   public void onVolume(int v) { log.append(\"vol=\" + v + \";\"); }\n"
-                + "   public void onFile(String s) { log.append(\"file=\" + s + \";\"); }\n"
-                + " });\n"
+                + " LoginForm f = new LoginForm();\n"
                 + " f.okButton.onAction(\"click\", \"\");\n f.cancelButton.onAction(\"click\", \"\");\n"
                 + " f.rememberBox.onAction(\"toggle\", \"\");\n f.langBox.onAction(\"select\", \"2\");\n"
                 + " f.volume.onAction(\"change\", \"77\");\n f.files.onAction(\"select\", \"Item 2\");\n f.mode.onAction(\"select\", \"1\");\n"
-                + " System.out.println(log);\n System.out.println(f.panel.describeAll());\n"
-                + " new LoginForm(null).okButton.onAction(\"click\", \"\");\n } }\n";
+                + " System.out.println(f.log);\n System.out.println(f.panel.describeAll());\n"
+                + " System.out.println(LoginFormBase.class.getAnnotations().length);\n"
+                + " new LoginFormBase().okButton.onAction(\"click\", \"\");\n } }\n";
             java.nio.file.Files.write(dir.resolve("Drive.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             javax.tools.JavaCompiler jc = javax.tools.ToolProvider.getSystemJavaCompiler();
             java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
             int rc = jc.run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
-                dir.resolve("LoginForm.java").toString(), dir.resolve("Drive.java").toString());
-            check("generated class compiles" + (rc == 0 ? "" : ": " + err), rc == 0);
+                dir.resolve("LoginFormBase.java").toString(), dir.resolve("LoginForm.java").toString(), dir.resolve("Drive.java").toString());
+            check("base + your subclass compile" + (rc == 0 ? "" : ": " + err), rc == 0);
             if (rc == 0) {
                 Process p = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "Drive")
                     .redirectErrorStream(true).start();
                 String out = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
                 int exit = p.waitFor();
-                check("generated class runs (null handlers are safe)" + (exit == 0 ? "" : ": " + out), exit == 0);
+                check("generated classes run; unoverridden signals are silent" + (exit == 0 ? "" : ": " + out), exit == 0);
                 String[] lines = out.split("\n");
-                check("handlers get the right arguments; the disabled button stays silent",
+                check("your overrides receive the right arguments; the disabled button stays silent",
                     lines[0].equals("ok;rem=false;lang=2;vol=77;file=Item 2;lang=1;"));
                 check("describe carries pixel geometry", out.contains("left%3A20px"));
+                check("the annotation is not retained at run time (no reflection needed)", lines[lines.length - 1].equals("0"));
             }
-        } catch (Exception e) { check("generated class compiles and runs: " + e, false); }
+            // the generated stub must compile on its own too, with the base next to it
+            java.nio.file.Files.write(dir.resolve("LoginForm2.java"), stub.replace("class LoginForm extends", "class LoginForm2 extends").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream err2 = new java.io.ByteArrayOutputStream();
+            int rc2 = jc.run(null, null, err2, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src:" + dir,
+                dir.resolve("LoginForm2.java").toString());
+            check("the generated stub compiles as written" + (rc2 == 0 ? "" : ": " + err2), rc2 == 0);
+        } catch (Exception e) { check("generated classes compile and run: " + e, false); }
     }
 
     // ---------------------------------------------------------------- the app, driven like the server drives it
@@ -418,13 +448,37 @@ public class DesignerTests {
         app.action(w, idOfButton(app.describeWidgets(w), "Load"), "click", "");
         check("loading a missing file lists what exists", app.describeWidgets(w).contains("Available"));
 
-        // generated Java save
+        // generated Java: base always, stub once, and Open Java reads it back
         app.action(w, nameField, "change", "mine");
         app.action(w, idOfButton(app.describeWidgets(w), "Save Java"), "click", "");
-        check("save java writes <FormName>.java", java.nio.file.Files.exists(root.resolve("designs/MainForm.java")));
+        check("save java writes <Form>Base.java and <Form>.java", java.nio.file.Files.exists(root.resolve("designs/MainFormBase.java")) && java.nio.file.Files.exists(root.resolve("designs/MainForm.java")));
+        try { java.nio.file.Files.write(root.resolve("designs/MainForm.java"), "// MY CODE\n".getBytes()); } catch (Exception e) { }
+        app.action(w, canvas, "select", "1");
+        app.action(w, grid, "set", "o1\u0001x\u0001200");
+        app.action(w, idOfButton(app.describeWidgets(w), "Save Java"), "click", "");
+        String mineAfter = ""; try { mineAfter = new String(java.nio.file.Files.readAllBytes(root.resolve("designs/MainForm.java"))); } catch (Exception e) { }
+        check("your <Form>.java is never overwritten", mineAfter.equals("// MY CODE\n") && app.describeWidgets(w).contains("left%20alone"));
+        String baseAfter = ""; try { baseAfter = new String(java.nio.file.Files.readAllBytes(root.resolve("designs/MainFormBase.java"))); } catch (Exception e) { }
+        check("the base class is rewritten with the new design", UiParser.parse(UiSerializer.serialize(JavaImport.parse(baseAfter))).byId(1) != null && baseAfter.contains("200"));
+        app.action(w, idOfButton(app.describeWidgets(w), "New"), "click", "");
+        app.action(w, nameField, "change", "MainFormBase");
+        app.action(w, idOfButton(app.describeWidgets(w), "Open Java"), "click", "");
+        wire = app.describeWidgets(w);
+        check("Open Java restores the design from the annotation", field(line(wire, "designcanvas", 0), "items").contains("okButton") && wire.contains("Opened"));
+        app.action(w, idOfButton(app.describeWidgets(w), "Undo"), "click", "");
+        check("Open Java is one undo step", field(line(app.describeWidgets(w), "designcanvas", 0), "items").isEmpty());
+        try { java.nio.file.Files.write(root.resolve("designs/Handmade.java"), "public class Handmade { }\n".getBytes()); } catch (Exception e) { }
+        app.action(w, nameField, "change", "Handmade");
+        keep = field(line(app.describeWidgets(w), "designcanvas", 0), "items");
+        app.action(w, idOfButton(app.describeWidgets(w), "Open Java"), "click", "");
+        check("a Java file without @RioForm is refused and nothing changes", app.describeWidgets(w).contains("no%20%40RioForm") && field(line(app.describeWidgets(w), "designcanvas", 0), "items").equals(keep));
+        app.action(w, nameField, "change", "NoSuchFile");
+        app.action(w, idOfButton(app.describeWidgets(w), "Open Java"), "click", "");
+        check("Open Java on a missing file explains what to type", app.describeWidgets(w).contains("generated"));
+        app.action(w, idOfButton(app.describeWidgets(w), "Undo"), "click", "");
         app.action(w, idOfButton(app.describeWidgets(w), "Java"), "click", "");
         wire = app.describeWidgets(w);
-        check("java view shows generated code", wire.contains("textblock") && wire.contains(rio.core.Wire.encode("public class MainForm")));
+        check("java view shows the generated base class", wire.contains("textblock") && wire.contains(rio.core.Wire.encode("public class MainFormBase")));
         app.action(w, idOfButton(wire, "[Java]"), "click", "");
 
         // multi selection property editing

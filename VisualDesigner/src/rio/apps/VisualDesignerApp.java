@@ -1,6 +1,7 @@
 package rio.apps;
 
 import rio.apps.designer.JavaGenerator;
+import rio.apps.designer.JavaImport;
 import rio.apps.designer.UiComponent;
 import rio.apps.designer.UiDocument;
 import rio.apps.designer.UiParser;
@@ -455,16 +456,49 @@ public final class VisualDesignerApp implements App, DomApp {
         }
     }
 
+    /** Writes <Form>Base.java (always) and <Form>.java (only when it does not exist yet). */
     private void saveJava(State s) {
         try {
-            String code = JavaGenerator.generate(s.doc);
-            Path f = designFile(s.doc.form().name(), ".java");
-            Files.write(f, code.getBytes(StandardCharsets.UTF_8));
-            s.msg = "Saved " + rel(f);
+            String base = JavaGenerator.generate(s.doc);
+            String stub = JavaGenerator.generateStub(s.doc);
+            Path fb = designFile(JavaGenerator.baseName(s.doc), ".java");
+            Path fs = designFile(s.doc.form().name(), ".java");
+            Files.write(fb, base.getBytes(StandardCharsets.UTF_8));
+            if (Files.exists(fs)) {
+                s.msg = "Saved " + rel(fb) + "  (" + fs.getFileName() + " already exists and was left alone)";
+            } else {
+                Files.write(fs, stub.getBytes(StandardCharsets.UTF_8));
+                s.msg = "Saved " + rel(fb) + " and created " + rel(fs);
+            }
         } catch (IOException e) {
             s.msg = "Save failed: " + e.getMessage();
         } catch (IllegalArgumentException e) {
             s.msg = "Cannot generate: " + e.getMessage();
+        }
+    }
+
+    /** Opens a generated <Form>Base.java: the design is read from its @RioForm annotation. */
+    private void openJava(final State s) {
+        String name = s.fileName.value().trim();
+        if (name.endsWith(".java")) name = name.substring(0, name.length() - 5);
+        try {
+            Path f = designFile(name, ".java");
+            if (!Files.exists(f)) {
+                s.msg = "No such file. Type the name of a generated *Base class in the file box, e.g. MainFormBase";
+                return;
+            }
+            final UiDocument loaded = JavaImport.parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8));
+            guarded(s, new Runnable() {
+                public void run() {
+                    s.doc.replaceWith(loaded);
+                    s.sel = new ArrayList<Integer>();
+                }
+            });
+            s.msg = "Opened " + rel(f);
+        } catch (IOException e) {
+            s.msg = "Open failed: " + e.getMessage();
+        } catch (IllegalArgumentException e) {
+            s.msg = "Open failed: " + e.getMessage();
         }
     }
 
@@ -544,7 +578,8 @@ public final class VisualDesignerApp implements App, DomApp {
         tool(s, t1, "New", "New empty form", new Runnable() { public void run() { cmdNew(s); } });
         tool(s, t1, "Load", "Load designs/<file>.rio-ui", new Runnable() { public void run() { load(s); } });
         tool(s, t1, "Save", "Save designs/<file>.rio-ui (Ctrl+S)", new Runnable() { public void run() { save(s); } });
-        tool(s, t1, "Save Java", "Generate designs/<FormName>.java", new Runnable() { public void run() { saveJava(s); } });
+        tool(s, t1, "Open Java", "Open designs/<file>.java (a generated ...Base class)", new Runnable() { public void run() { openJava(s); } });
+        tool(s, t1, "Save Java", "Write <Form>Base.java (always) and <Form>.java (only if missing)", new Runnable() { public void run() { saveJava(s); } });
         t1.add(sep(), 0);
         s.undo = tool(s, t1, "Undo", "Undo (Ctrl+Z)", new Runnable() { public void run() { cmdUndo(s); } });
         s.redo = tool(s, t1, "Redo", "Redo (Ctrl+Shift+Z)", new Runnable() { public void run() { cmdRedo(s); } });

@@ -1,0 +1,5 @@
+rio-ui 2
+form name=MainForm width=480 height=320 title=Form grid=8 showGrid=true snap=true
+widget type=Label name=label1 x=24 y=24 width=48 height=20 text=Name%3A alignment=left color= background= fontSize=0
+widget type=TextField name=nameEdit x=80 y=20 width=160 height=28 text= color= background= fontSize=0
+widget type=Button name=okButton x=80 y=64 width=96 height=28 text=OK enabled=true confirm= hotkey= onClick=QAZQAZ color= background= fontSize=0
