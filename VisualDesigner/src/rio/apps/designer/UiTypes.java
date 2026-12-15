@@ -173,6 +173,11 @@ public final class UiTypes {
             .add("columns", "columns (comma separated)", "Items", Kind.LIST, "Name,Value", 0, 0)
             .add("rows", "rows (cells by ',', rows by ';')", "Items", Kind.TEXT, "alpha,1;beta,2;gamma,3", 0, 0).build());
 
+        // IDE / workbench widgets. They need runtime wiring (Collab port / VFS handlers),
+        // so the generated Base class exposes protected hook methods to override in the subclass.
+        put(new B("CodeEditor", "IDE", "✎", "codeEditor", 520, 360, 120, 80).object().geometry(true).build());
+        put(new B("FileTree", "IDE", "▤", "fileTree", 220, 360, 80, 80).object().geometry(true).build());
+
         FORM = new B("Form", "", "▢", "form", 480, 320, 120, 80).object().geometry(false)
             .text("title", "windowTitle", "Form")
             .add("grid", "gridSize (px)", "Grid", Kind.INT, "8", 1, 64)
@@ -216,7 +221,7 @@ public final class UiTypes {
         "panel", "handlers", "Handlers", "Adapter", "WIDTH", "HEIGHT", "TITLE",
         "toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait", "clone", "finalize",
         "Panel", "Button", "Label", "TextField", "Checkbox", "Dropdown", "RadioGroup", "Slider", "ProgressBar",
-        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "Frame", "TabWidget", "updatePages", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
+        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "Frame", "TabWidget", "CodeEditorWidget", "FileTreeWidget", "Scene", "Box", "Split", "size", "updatePages", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
         "Integer", "Boolean", "Math", "System"));
 
     private static final Pattern DATA_IMAGE = Pattern.compile(

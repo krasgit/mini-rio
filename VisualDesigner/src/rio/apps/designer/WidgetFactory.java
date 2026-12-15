@@ -2,9 +2,11 @@ package rio.apps.designer;
 
 import rio.ui.ActionList;
 import rio.ui.Button;
+import rio.ui.CodeEditorWidget;
 import rio.ui.Checkbox;
 import rio.ui.Divider;
 import rio.ui.Dropdown;
+import rio.ui.FileTreeWidget;
 import rio.ui.Frame;
 import rio.ui.TabWidget;
 import rio.ui.Label;
@@ -126,11 +128,85 @@ public final class WidgetFactory {
             w = sb;
         } else if (type.equals("Table")) {
             w = new Table(0, 0, items(c.get("columns")), tableRows(c.get("rows")));
+        } else if (type.equals("CodeEditor")) {
+            // Design-time demo: the canvas shows the real Zed editor widget with sample code,
+            // so what you arrange here looks exactly like the running app. No real FS is touched.
+            CodeEditorWidget ed = new CodeEditorWidget(new DemoCollab());
+            ed.openFile("/designs/" + c.name() + ".java", c.name() + ".java");
+            w = ed;
+        } else if (type.equals("FileTree")) {
+            // Design-time demo: real filetree renderer with a sample workspace tree.
+            FileTreeWidget tree = new FileTreeWidget(demoTree(), path -> { }, null);
+            tree.setSelected("/src/rio/apps/ZedEditor.java");
+            w = tree;
         } else {
             w = new Label(0, 0, c.get("text"));
         }
         applyAppearance(w, c);
         return w;
+    }
+
+    /** Demo data for the design canvas only: makes IDE widgets look like the running ZedEditor. */
+    private static final String DEMO_CODE =
+        "package rio.apps;\n\n"
+        + "import rio.ui.CodeEditorWidget;\n"
+        + "import rio.ui.FileTreeWidget;\n\n"
+        + "public class ZedEditorDemo {\n"
+        + "    private final CodeEditorWidget editor;\n\n"
+        + "    public ZedEditorDemo(CodeEditorWidget editor) {\n"
+        + "        this.editor = editor;\n"
+        + "    }\n\n"
+        + "    public String describe() {\n"
+        + "        return editor.getBoundPath();\n"
+        + "    }\n}\n";
+
+    private static final class DemoCollab implements CodeEditorWidget.CollabPort {
+        private final java.util.Set<Integer> bps = new java.util.HashSet<>();
+        private String content = DEMO_CODE;
+        @Override public String getContent(String path) { return content; }
+        @Override public void setContent(String path, String value) { content = value == null ? "" : value; }
+        @Override public boolean isDirty(String path) { return false; }
+        @Override public void save(String path) { }
+        @Override public void discard(String path) { content = DEMO_CODE; }
+        @Override public void subscribe(String path) { }
+        @Override public void unsubscribe(String path) { }
+        @Override public String language(String path) { return "java"; }
+        @Override public String gutterMarks(String path) { return "3,M;7,A;12,D;"; }
+        @Override public String viewers(String path) { return "7,#6c8cff;"; }
+        @Override public String blame(String path) { return ""; }
+        @Override public java.util.Set<Integer> breakpoints(String path) { return bps; }
+        @Override public String breakpointBlob(String path) { return "10,DU;"; }
+        @Override public boolean toggleBreakpoint(String path, int line) {
+            if (!bps.remove(line)) bps.add(line);
+            return true;
+        }
+    }
+
+    private static final class DemoNode implements FileTreeWidget.TreeNode {
+        private final String name, path;
+        private final boolean dir;
+        private final List<FileTreeWidget.TreeNode> kids;
+        DemoNode(String name, String path, boolean dir, FileTreeWidget.TreeNode... kids) {
+            this.name = name; this.path = path; this.dir = dir;
+            this.kids = java.util.Arrays.asList(kids);
+        }
+        @Override public String name() { return name; }
+        @Override public boolean isDir() { return dir; }
+        @Override public String path() { return path; }
+        @Override public Iterable<? extends FileTreeWidget.TreeNode> children() { return kids; }
+    }
+
+    private static FileTreeWidget.TreeNode demoTree() {
+        return new DemoNode("/", "/", true,
+            new DemoNode("src", "/src", true,
+                new DemoNode("rio-apps", "/src/rio-apps", true,
+                    new DemoNode("ZedEditor.java", "/src/rio-apps/ZedEditor.java", false),
+                    new DemoNode("IdeApp.java", "/src/rio-apps/IdeApp.java", false))),
+            new DemoNode("designs", "/designs", true,
+                new DemoNode("ZedEditor.rio-ui", "/designs/ZedEditor.rio-ui", false),
+                new DemoNode("ZedEditorBase.java", "/designs/ZedEditorBase.java", false)),
+            new DemoNode("README.md", "/README.md", false),
+            new DemoNode("pom.xml", "/pom.xml", false));
     }
 
     /**

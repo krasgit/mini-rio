@@ -1,0 +1,4 @@
+rio-ui 2
+form name=ZedEditor width=920 height=560 title=Zed%20Editor%20%28Designer%20clone%29 grid=8 showGrid=true snap=true layout=horizontal spacing=0 margin=0 columns=2
+widget type=FileTree name=fileTree1 x=0 y=0 width=240 height=560 hPolicy=fixed vPolicy=expanding stretch=1
+widget type=CodeEditor name=codeEditor1 x=240 y=0 width=680 height=560 hPolicy=expanding vPolicy=expanding stretch=1

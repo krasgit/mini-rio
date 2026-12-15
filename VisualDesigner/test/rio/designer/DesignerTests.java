@@ -59,7 +59,9 @@ public class DesignerTests {
     }
 
     static void schema() {
-        check("18 widget types", UiTypes.all().size() == 18);
+        check("20 widget types", UiTypes.all().size() == 20);
+        check("has CodeEditor type", UiTypes.exists("CodeEditor"));
+        check("has FileTree type", UiTypes.exists("FileTree"));
         boolean allOk = true;
         for (UiTypes.Spec s : UiTypes.all()) {
             UiDocument d = new UiDocument();
@@ -95,6 +97,11 @@ public class DesignerTests {
         check("tabs describe as the real rio tabs widget", tabs.startsWith("tabs ") && tabs.contains("active=1") && tabs.contains("One"));
         check("statusbar describes left and right items", st.startsWith("statusbar ") && st.contains("Ready") && st.contains("Saved") && st.contains(rio.core.Wire.encode("Ln 3")));
         check("table describes headers and rows", tbl.startsWith("table ") && tbl.contains("headers=Name,Age") && tbl.contains("rows=ann,31;bob,42"));
+        UiDocument ide = new UiDocument();
+        UiComponent ce = ide.add("CodeEditor", 0, 160), ft = ide.add("FileTree", 260, 160);
+        String ceLine = WidgetFactory.describe(ce), ftLine = WidgetFactory.describe(ft);
+        check("CodeEditor describes as the real code editor widget with demo code", ceLine.startsWith("codeeditor ") && ceLine.contains("lang=java") && ceLine.contains("class%20ZedEditorDemo"));
+        check("FileTree describes as the real file tree widget with demo files", ftLine.startsWith("filetree ") && ftLine.contains("ZedEditor.java") && ftLine.contains("ZedEditor.rio-ui"));
         UiDocument back = UiParser.parse(UiSerializer.serialize(d));
         check("new types round trip through the file format", UiSerializer.serialize(back).equals(UiSerializer.serialize(d)));
         String src = JavaGenerator.generate(d);

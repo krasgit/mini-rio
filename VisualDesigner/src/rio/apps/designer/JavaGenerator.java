@@ -19,6 +19,8 @@ public final class JavaGenerator {
         if (type.equals("ListBox")) return "ActionList";
         if (type.equals("Image")) return "ImageWidget";
         if (type.equals("GroupBox")) return "Frame";
+        if (type.equals("CodeEditor")) return "CodeEditorWidget";
+        if (type.equals("FileTree")) return "FileTreeWidget";
         return type;
     }
 
@@ -136,6 +138,53 @@ public final class JavaGenerator {
              .append(h.users.get(e.getKey())).append('\n');
         }
         if (!h.sigs.isEmpty()) o.append('\n');
+        hooks(o, d);
+    }
+
+    /**
+     * Hook methods for widgets that need runtime wiring (IDE/workbench widgets). The Base
+     * constructs the widgets through these hooks so the subclass can supply real backends.
+     */
+    private static void hooks(StringBuilder o, UiDocument d) {
+        boolean any = false;
+        for (UiComponent c : d.components()) {
+            String t = c.type();
+            if (t.equals("CodeEditor")) {
+                if (!any) { o.append("    // Wiring hooks. Override in ").append(d.form().name()).append(".java to connect real backends.\n"); any = true; }
+                o.append("    protected CodeEditorWidget.CollabPort ").append(c.name()).append("Port() {\n");
+                o.append("        throw new UnsupportedOperationException(\"Override ").append(c.name()).append("Port() to supply a CodeEditorWidget.CollabPort\");\n");
+                o.append("    }\n");
+            } else if (t.equals("FileTree")) {
+                if (!any) { o.append("    // Wiring hooks. Override in ").append(d.form().name()).append(".java to connect real backends.\n"); any = true; }
+                String n = c.name();
+                o.append("    protected FileTreeWidget.TreeNode ").append(n).append("Root() {\n");
+                o.append("        return new FileTreeWidget.TreeNode() {\n");
+                o.append("            public String name() { return \"/\"; }\n");
+                o.append("            public boolean isDir() { return true; }\n");
+                o.append("            public String path() { return \"/\"; }\n");
+                o.append("            public Iterable<? extends FileTreeWidget.TreeNode> children() { return java.util.Collections.emptyList(); }\n");
+                o.append("        };\n");
+                o.append("    }\n");
+                o.append("    protected void ").append(n).append("OnOpen(String path) { }\n");
+                o.append("    protected FileTreeWidget.Handler ").append(n).append("Handler() {\n");
+                o.append("        return new FileTreeWidget.Handler() {\n");
+                o.append("            public void create(String parentPath, String name, boolean dir) { }\n");
+                o.append("            public void rename(String path, String newName) { }\n");
+                o.append("            public void duplicate(String path) { }\n");
+                o.append("            public void remove(String path) { }\n");
+                o.append("            public void paste(String source, String target, boolean move) { }\n");
+                o.append("            public void external(String path, String how) { }\n");
+                o.append("            public void find(String path) { }\n");
+                o.append("            public void addFolder(String path) { }\n");
+                o.append("            public void undo() { }\n");
+                o.append("            public void redo() { }\n");
+                o.append("            public boolean canUndo() { return false; }\n");
+                o.append("            public boolean canRedo() { return false; }\n");
+                o.append("        };\n");
+                o.append("    }\n");
+            }
+        }
+        if (any) o.append('\n');
     }
 
     // =====================================================================================
@@ -480,6 +529,10 @@ public final class JavaGenerator {
             expr = "new StatusBar()";
         } else if (type.equals("Table")) {
             expr = "new Table(0, 0, " + plainList(c.get("columns")) + ", " + rowsExpr(c.get("rows")) + ")";
+        } else if (type.equals("CodeEditor")) {
+            expr = "new CodeEditorWidget(" + c.name() + "Port())";
+        } else if (type.equals("FileTree")) {
+            expr = "new FileTreeWidget(" + c.name() + "Root(), path -> this." + c.name() + "OnOpen(path), " + c.name() + "Handler())";
         } else {
             expr = "new Label(0, 0, " + quote(c.get("text")) + ")";
         }
