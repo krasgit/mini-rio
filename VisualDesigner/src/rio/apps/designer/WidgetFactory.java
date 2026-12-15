@@ -61,6 +61,17 @@ public final class WidgetFactory {
         String type = c.type();
         if (type.equals("GroupBox")) {
             w = new Frame(0, 0, c.get("title"));
+        } else if (type.equals("Split")) {
+            // in the designer a Split is drawn as a borderless frame with a gutter line between the panes
+            Frame f = new Frame(0, 0, "");
+            int first = c.getInt("firstSize"), g = c.getInt("spacing");
+            boolean h = c.get("orientation").equals("horizontal");
+            String pos = (first + g / 2) + "px";
+            f.style("border", "1px dashed var(--border)");
+            f.style("background", h
+                ? "linear-gradient(90deg, transparent " + pos + ", var(--border-active) " + pos + ", var(--border-active) calc(" + pos + " + 1px), transparent calc(" + pos + " + 1px))"
+                : "linear-gradient(180deg, transparent " + pos + ", var(--border-active) " + pos + ", var(--border-active) calc(" + pos + " + 1px), transparent calc(" + pos + " + 1px))");
+            w = f;
         } else if (type.equals("TabWidget")) {
             List<String> it = items(c.get("items"));
             if (it.isEmpty()) it.add("(empty)");

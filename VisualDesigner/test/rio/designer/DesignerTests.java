@@ -14,7 +14,7 @@ public class DesignerTests {
     static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
 
     public static void main(String[] a) {
-        model(); schema(); newTypes(); containers(); layouts(); files(); layout(); history(); generator(); app();
+        model(); schema(); newTypes(); containers(); layouts(); policies(); splits(); flex(); flexContainers(); files(); layout(); history(); generator(); app();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -59,7 +59,7 @@ public class DesignerTests {
     }
 
     static void schema() {
-        check("17 widget types", UiTypes.all().size() == 17);
+        check("18 widget types", UiTypes.all().size() == 18);
         boolean allOk = true;
         for (UiTypes.Spec s : UiTypes.all()) {
             UiDocument d = new UiDocument();
@@ -352,6 +352,200 @@ public class DesignerTests {
         String src = JavaGenerator.generate(w);
         check("generated code puts laid-out widgets at their computed positions", src.contains("place(new Button(0, 0, \"Button\", null), " + w.absX(x2) + ", " + w.absY(x2) + ", " + x2.width() + ", " + x2.height() + ")"));
         check("borderless wrapper frame is invisible at run time", src.contains("horizontalLayout1.style(\"border\", \"none\")"));
+    }
+
+    static void policies() {
+        // a sidebar of fixed width and an editor that takes the rest: the IdeApp case
+        UiDocument d = new UiDocument();
+        d.setProperty(d.form(), "width", "1000"); d.setProperty(d.form(), "height", "600");
+        d.setProperty(d.form(), "margin", "0"); d.setProperty(d.form(), "spacing", "0");
+        UiComponent side = d.add("ListBox", 0, 0), main = d.add("TextBlock", 0, 0);
+        d.setProperty(side, "width", "280"); d.setProperty(side, "hPolicy", "fixed");
+        d.setProperty(main, "hPolicy", "expanding");
+        d.setProperty(d.form(), "layout", "horizontal");
+        d.applyLayouts();
+        check("fixed width keeps its size, expanding takes the rest", side.width() == 280 && main.width() == 720 && main.x() == 280, side.width() + "," + main.width());
+        check("both fill the height (they grow tall)", side.height() == 600 && main.height() == 600);
+        // stretch weights 1:3
+        UiComponent third = d.add("TextBlock", 0, 0);
+        d.setProperty(third, "hPolicy", "expanding"); d.setProperty(third, "stretch", "3");
+        d.applyLayouts();
+        check("stretch weights share the free room 1:3", main.width() == 180 && third.width() == 540, main.width() + "," + third.width());
+        // preferred widgets keep their natural width when something expands
+        UiDocument e = new UiDocument();
+        e.setProperty(e.form(), "width", "500"); e.setProperty(e.form(), "margin", "0"); e.setProperty(e.form(), "spacing", "0");
+        UiComponent lab = e.add("Label", 0, 0), field = e.add("TextField", 0, 0);
+        e.setProperty(field, "hPolicy", "expanding");
+        e.setProperty(e.form(), "layout", "horizontal");
+        e.applyLayouts();
+        check("preferred label keeps its natural width next to an expanding field", lab.width() == 120 && field.width() == 380, lab.width() + "," + field.width());
+        check("in a row a button keeps its natural height (centred)", field.height() == 28);
+        // nothing expands: every non-fixed widget stretches equally (Qt fills the line)
+        UiDocument f = new UiDocument();
+        f.setProperty(f.form(), "width", "400"); f.setProperty(f.form(), "margin", "0"); f.setProperty(f.form(), "spacing", "0");
+        UiComponent b1 = f.add("Button", 0, 0), b2 = f.add("Button", 0, 0), b3 = f.add("Button", 0, 0);
+        f.setProperty(b3, "hPolicy", "fixed"); f.setProperty(b3, "width", "100");
+        f.setProperty(f.form(), "layout", "horizontal");
+        f.applyLayouts();
+        check("without expanding widgets, preferred ones share the room and fixed stays", b1.width() == 150 && b2.width() == 150 && b3.width() == 100, b1.width() + "," + b2.width() + "," + b3.width());
+        // vertical: status bar fixed height at the bottom, content expands
+        UiDocument v = new UiDocument();
+        v.setProperty(v.form(), "height", "400"); v.setProperty(v.form(), "margin", "0"); v.setProperty(v.form(), "spacing", "0");
+        UiComponent body = v.add("TextBlock", 0, 0), sb = v.add("StatusBar", 0, 0);
+        v.setProperty(v.form(), "layout", "vertical");
+        v.applyLayouts();
+        check("vertical: status bar keeps 24px, the body takes the rest", sb.height() == 24 && body.height() == 376 && sb.y() == 376, body.height() + "," + sb.height());
+        // vertical fixed policy keeps the set height
+        v.setProperty(body, "vPolicy", "fixed"); v.setProperty(body, "height", "100");
+        v.applyLayouts();
+        check("vPolicy fixed keeps the height in a column", body.height() == 100, body.height());
+        // the policies are saved
+        check("size policy round trips", UiSerializer.serialize(UiParser.parse(UiSerializer.serialize(d))).equals(UiSerializer.serialize(d))
+            && UiSerializer.serialize(d).contains("hPolicy=fixed") && UiSerializer.serialize(d).contains("stretch=3"));
+        check("old files without policies still load as preferred", UiParser.parse("rio-ui 2\nform name=MainForm\nwidget type=Button name=b\n").byName("b").get("hPolicy").equals("preferred"));
+    }
+
+    static void splits() {
+        UiDocument d = new UiDocument();
+        UiComponent sp = d.add("Split", 0, 0);
+        d.setGeometry(sp, 0, 0, 604, 300);
+        UiComponent a = d.addTo("ListBox", sp.id(), 0, 0, 0), b = d.addTo("TextBlock", sp.id(), 0, 0, 0);
+        d.applyLayouts();
+        check("split: first pane keeps firstSize, second takes the rest", a.width() == 160 && b.x() == 164 && b.width() == 440 && a.height() == 300, a.width() + "," + b.x() + "," + b.width());
+        check("split panes are managed", UiLayout.managed(d, a) && UiLayout.managed(d, b));
+        check("a third pane is refused", throwsIAE(() -> d.addTo("Button", sp.id(), 0, 0, 0)));
+        UiComponent free = d.add("Button", 400, 280);
+        check("dragging a third widget into a split is refused", throwsIAE(() -> d.reparent(free, sp.id(), 0, 10, 10)));
+        d.setProperty(sp, "orientation", "vertical");
+        d.setProperty(sp, "firstSize", "100");
+        d.applyLayouts();
+        check("vertical split", a.height() == 100 && b.y() == 104 && b.height() == 196 && a.width() == 604, a.height() + "," + b.y() + "," + b.height());
+        d.setProperty(sp, "firstSize", "5000");
+        d.applyLayouts();
+        check("firstSize is clamped so the second pane keeps its minimum", b.height() == b.spec().minH && a.height() + 4 + b.height() == 300, a.height() + "," + b.height());
+        check("split round trips", UiSerializer.serialize(UiParser.parse(UiSerializer.serialize(d))).equals(UiSerializer.serialize(d)));
+        check("split preview draws the gutter", WidgetFactory.describe(sp).startsWith("frame ") && WidgetFactory.describe(sp).contains("linear-gradient"));
+    }
+
+    /** An IdeApp-like workbench made only with the designer: rail | side | (editor / terminal), status bar. */
+    static UiDocument workbench() {
+        UiDocument d = new UiDocument();
+        d.setProperty(d.form(), "name", "Workbench");
+        d.setProperty(d.form(), "width", "1000"); d.setProperty(d.form(), "height", "640");
+        d.setProperty(d.form(), "margin", "0"); d.setProperty(d.form(), "spacing", "0");
+        d.setProperty(d.form(), "layout", "vertical");
+        UiComponent work = d.add("GroupBox", 0, 0);
+        d.setProperty(work, "name", "work"); d.setProperty(work, "title", ""); d.setProperty(work, "border", "false");
+        d.setProperty(work, "margin", "0"); d.setProperty(work, "spacing", "0"); d.setProperty(work, "layout", "horizontal");
+        d.setProperty(work, "vPolicy", "expanding");
+        UiComponent status = d.add("StatusBar", 0, 0); d.setProperty(status, "name", "status");
+        UiComponent rail = d.addTo("ListBox", work.id(), 0, 0, 0); d.setProperty(rail, "name", "rail");
+        d.setProperty(rail, "hPolicy", "fixed"); d.setProperty(rail, "width", "52"); d.setProperty(rail, "items", "F,S,G");
+        d.setProperty(rail, "onSelect", "onRail");
+        UiComponent split = d.addTo("Split", work.id(), 0, 0, 0); d.setProperty(split, "name", "body");
+        d.setProperty(split, "firstSize", "280"); d.setProperty(split, "hPolicy", "expanding");
+        UiComponent side = d.addTo("ListBox", split.id(), 0, 0, 0); d.setProperty(side, "name", "files");
+        UiComponent right = d.addTo("Split", split.id(), 0, 0, 0); d.setProperty(right, "name", "editorArea");
+        d.setProperty(right, "orientation", "vertical"); d.setProperty(right, "firstSize", "420");
+        UiComponent editor = d.addTo("TextBlock", right.id(), 0, 0, 0); d.setProperty(editor, "name", "editor");
+        UiComponent term = d.addTo("TextBlock", right.id(), 0, 0, 0); d.setProperty(term, "name", "terminal");
+        d.applyLayouts();
+        return d;
+    }
+
+    static void flex() {
+        UiDocument d = workbench();
+        check("workbench preview: rail 52px fixed, body takes the rest", d.byName("rail").width() == 52 && d.byName("body").width() == 1000 - 52,
+            d.byName("rail").width() + "," + d.byName("body").width());
+        check("workbench preview: side pane 280px, editor above terminal", d.byName("files").width() == 280 && d.byName("editor").height() == 420
+            && d.absY(d.byName("terminal")) > d.absY(d.byName("editor")));
+        check("workbench preview: status bar 24px at the bottom", d.byName("status").height() == 24 && d.absY(d.byName("status")) == 640 - 24,
+            d.byName("status").height() + "@" + d.absY(d.byName("status")));
+        check("flex is possible when everything is laid out", JavaGenerator.flexProblem(d) == null);
+        UiDocument flat = new UiDocument();
+        flat.add("Button", 10, 10);
+        check("flex is not possible when the form has no layout", "the form has no layout".equals(JavaGenerator.flexProblem(flat)));
+        UiDocument mixed = new UiDocument();
+        mixed.setProperty(mixed.form(), "layout", "vertical");
+        UiComponent g = mixed.add("GroupBox", 0, 0);
+        check("flex names the container without a layout", JavaGenerator.flexProblem(mixed).startsWith(g.name()));
+
+        String src = JavaGenerator.generate(d);
+        check("flex output declares a Scene and nested boxes", src.contains("(flex layout)") && src.contains("public final Scene scene") && src.contains("public final Box work;")
+            && src.contains("public final Split body;") && src.contains("public final Split editorArea;") && !src.contains("public final Panel panel"));
+        check("fixed widget: flex 0 0 Npx", src.contains("rail.style(\"flex\", \"0 0 52px\")"));
+        check("split first pane gets its size", src.contains("files.style(\"width\", \"280px\")") && src.contains("editor.style(\"height\", \"420px\")"));
+        check("design still in @RioForm and imports back", UiSerializer.serialize(JavaImport.parse(src)).equals(UiSerializer.serialize(d)));
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("genflex");
+            java.nio.file.Files.write(dir.resolve("WorkbenchBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class DF { public static void main(String[] a) {\n"
+                + " final StringBuilder log = new StringBuilder();\n"
+                + " WorkbenchBase f = new WorkbenchBase() { @Override protected void onRail(String s) { log.append(\"rail=\" + s); } };\n"
+                + " String wire = f.scene.describeAll();\n"
+                + " System.out.println(wire);\n"
+                + " int id = -1; String[] ls = wire.split(\"\\n\"); for (int i = 0; i < ls.length; i++) if (ls[i].startsWith(\"actionlist \") && id < 0) id = i;\n"
+                + " f.scene.action(id, \"select\", \"G\");\n"
+                + " System.out.println(\"LOG \" + log);\n } }\n";
+            java.nio.file.Files.write(dir.resolve("DF.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("WorkbenchBase.java").toString(), dir.resolve("DF.java").toString());
+            check("flex output compiles" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process pr = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "DF").redirectErrorStream(true).start();
+                String out = new String(pr.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                boolean ran = pr.waitFor() == 0;
+                check("flex output runs", ran, out);
+                String[] lines = out.split("\n");
+                check("the root is a column box", lines[0].startsWith("box id=0 dir=column"));
+                int boxes = 0, splits = 0; boolean nested = false;
+                for (String l : lines) { if (l.startsWith("box ")) boxes++; if (l.startsWith("split ")) splits++; if (l.contains(" parent=") && l.startsWith("split ")) nested = true; }
+                check("nested Box/Split tree with parent= links", boxes >= 2 && splits == 2 && nested, boxes + " boxes, " + splits + " splits");
+                boolean railFixed = false, bodyGrows = false;
+                for (String l : lines) {
+                    if (l.startsWith("actionlist ") && l.contains("flex%3A0%200%2052px")) railFixed = true;
+                    if (l.startsWith("split ") && l.contains("dir=row") && l.contains("grow=1")) bodyGrows = true;
+                }
+                check("rail is fixed, body grows", railFixed && bodyGrows);
+                check("actions route through the scene to your override", out.contains("LOG rail=G"));
+            }
+        } catch (Exception e) { check("flex compile: " + e, false); }
+    }
+
+    static void flexContainers() {
+        UiDocument d = new UiDocument();
+        d.setProperty(d.form(), "layout", "vertical");
+        UiComponent grp = d.add("GroupBox", 0, 0); d.setProperty(grp, "name", "login"); d.setProperty(grp, "title", "Sign in"); d.setProperty(grp, "layout", "grid");
+        d.addTo("Label", grp.id(), 0, 0, 0); d.addTo("TextField", grp.id(), 0, 0, 0); d.addTo("Label", grp.id(), 0, 0, 0);
+        UiComponent tw = d.add("TabWidget", 0, 0); d.setProperty(tw, "name", "tabs"); d.setProperty(tw, "layout", "vertical");
+        d.addTo("Button", tw.id(), 0, 0, 0); d.addTo("Checkbox", tw.id(), 1, 0, 0);
+        d.applyLayouts();
+        check("grid, titled group and tab widget are flex-ready", JavaGenerator.flexProblem(d) == null, String.valueOf(JavaGenerator.flexProblem(d)));
+        String src = JavaGenerator.generate(d);
+        check("grid becomes a column of row boxes, short row padded", src.contains("Box loginRow0 = new Box(\"row\"") && src.contains("Box loginRow1") && src.contains("new Label(0, 0, \"\")"));
+        check("titled group gets a title label inside a bordered box", src.contains("loginTitle = new Label(0, 0, \"Sign in\")"));
+        check("tab widget: strip + one page box per tab (fields), switched by updatePages", src.contains("public final Box tabsPage0;") && src.contains("public final Box tabsPage1;")
+            && src.contains("tabsPage1.style(\"display\", tabs.activeIndex() == 1 ? \"flex\" : \"none\")"));
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("genflex2");
+            java.nio.file.Files.write(dir.resolve("MainFormBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class DF2 { public static void main(String[] a) { MainFormBase f = new MainFormBase();\n"
+                + " String w = f.scene.describeAll(); int tab = -1; String[] ls = w.split(\"\\n\"); for (int i = 0; i < ls.length; i++) if (ls[i].startsWith(\"tabwidget \")) tab = i;\n"
+                + " System.out.println(f.tabsPage0.getStyle(\"display\") + \"|\" + f.tabsPage1.getStyle(\"display\"));\n"
+                + " f.scene.action(tab, \"switch\", \"1\");\n"
+                + " System.out.println(f.tabsPage0.getStyle(\"display\") + \"|\" + f.tabsPage1.getStyle(\"display\"));\n } }\n";
+            java.nio.file.Files.write(dir.resolve("DF2.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("MainFormBase.java").toString(), dir.resolve("DF2.java").toString());
+            check("flex containers compile" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process pr = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "DF2").redirectErrorStream(true).start();
+                String out = new String(pr.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                check("tab switch through the scene shows page 1", pr.waitFor() == 0 && out.equals("flex|none\nnone|flex\n"), out);
+            }
+        } catch (Exception e) { check("flex containers: " + e, false); }
     }
 
     static void check(String name, boolean ok, int detail) { check(name, ok, String.valueOf(detail)); }

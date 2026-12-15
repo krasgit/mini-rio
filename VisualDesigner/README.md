@@ -14,7 +14,15 @@ Qt-Designer-style form designer for Rio. Open it from the Designer icon on the d
   form gets the layout, with one container selected that container does. **Break** (Ctrl+0) undoes it.
   A laid-out widget has no resize handles; dragging it reorders the layout, dragging it out frees it.
   `spacing`, `margin` and `columns` are in the Property Editor (group Layout).
-- The generated code stays one flat `Panel` with absolute positions; `updatePages()` shows only the
+- **Size policy** per widget (Property Editor, group *Size policy*): `preferred`, `fixed` (keep width or
+  height) or `expanding` with a `stretch` weight. **Split** (Containers) holds two panes; the first keeps
+  `firstSize` px, the second takes the rest.
+- **Flex output.** When the form and every container have a layout (or are a Split), Save Java writes a
+  `Scene` of nested `Box`/`Split` that grows with the window, e.g. an IdeApp-like workbench (fixed rail,
+  280px side pane, editor over terminal, status bar). Describe it with `scene.describeAll()` and route
+  actions with `scene.action(id, op, value)`. The Java view and the Save message say which mode is used
+  and why. Otherwise the output is the flat `Panel` below.
+- The flat output is one `Panel` with absolute positions; `updatePages()` shows only the
   widgets of each TabWidget's current tab.
 
 ## Java, like Qt's uic

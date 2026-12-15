@@ -75,7 +75,18 @@ public final class UiTypes {
                             add("y", "y", "Geometry", Kind.INT, "0", 0, UiComponent.MAX); }
             add("width", "width", "Geometry", Kind.INT, String.valueOf(defW), minW, UiComponent.MAX);
             add("height", "height", "Geometry", Kind.INT, String.valueOf(defH), minH, UiComponent.MAX);
+            if (position) sizePolicy();
             return this;
+        }
+        /**
+         * Qt-style size policy, used when the widget is inside a layout: "preferred" (the default: grow
+         * across the layout, keep the natural size along it unless the type expands), "fixed" (keep
+         * width/height exactly) or "expanding" (take a share of the free room, by stretch weight).
+         */
+        B sizePolicy() {
+            add("hPolicy", "horizontal policy", "Size policy", Kind.CHOICE, "preferred", 0, 0, "preferred", "fixed", "expanding");
+            add("vPolicy", "vertical policy", "Size policy", Kind.CHOICE, "preferred", 0, 0, "preferred", "fixed", "expanding");
+            return add("stretch", "stretch (weight)", "Size policy", Kind.INT, "1", 1, 100);
         }
         B text(String key, String label, String def) { return add(key, label, "Text", Kind.TEXT, def, 0, 0); }
         B editable(String key) { this.textKey = key; return this; }
@@ -106,6 +117,10 @@ public final class UiTypes {
             .add("items", "tabs (comma separated)", "Items", Kind.LIST, "Tab 1,Tab 2", 0, 0)
             .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
             .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).layout().build());
+        put(new B("Split", "Containers", "◫", "splitter", 400, 240, 40, 40).object().geometry(true).container()
+            .add("orientation", "orientation", "Split", Kind.CHOICE, "horizontal", 0, 0, "horizontal", "vertical")
+            .add("firstSize", "first pane size (px)", "Split", Kind.INT, "160", 0, UiComponent.MAX)
+            .add("spacing", "gutter (px)", "Split", Kind.INT, "4", 0, 40).build());
         put(new B("Button", "Buttons", "▭", "button", 96, 28, 16, 12).object().geometry(true)
             .text("text", "text", "Button").editable("text")
             .add("enabled", "enabled", "State", Kind.BOOL, "true", 0, 0)

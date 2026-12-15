@@ -311,6 +311,8 @@ public final class VisualDesignerApp implements App, DomApp {
     private static void checkFree(UiDocument d, UiComponent c) {
         if (!UiLayout.managed(d, c)) return;
         UiComponent p = c.parentId() == 0 ? d.form() : d.byId(c.parentId());
+        if (p.type().equals("Split")) throw new IllegalArgumentException(c.name() + " is a pane of " + p.name()
+            + ": change the split's firstSize, or drag the pane out");
         throw new IllegalArgumentException(c.name() + " is in a " + p.get("layout") + " layout of " + p.name()
             + ": use Break Layout to place it freely");
     }
@@ -442,7 +444,7 @@ public final class VisualDesignerApp implements App, DomApp {
                     int parent = target == null ? 0 : target.id();
                     int page = target == null ? 0 : target.getInt("currentIndex");
                     UiComponent box = target == null ? s.doc.form() : target;
-                    if (UiLayout.hasLayout(box)) {
+                    if (UiLayout.arranges(box)) {
                         // dropping into a layout picks a slot among its children instead of a position
                         List<UiComponent> roots = new ArrayList<UiComponent>();
                         for (int[] b : boxes) {
@@ -466,7 +468,7 @@ public final class VisualDesignerApp implements App, DomApp {
             if (!UiTypes.exists(type)) { s.msg = "Unknown widget type " + type; return; }
             final UiComponent target = containerAt(s, x, y, java.util.Collections.<Integer>emptySet());
             final UiComponent box = target == null ? s.doc.form() : target;
-            if (UiLayout.hasLayout(box)) {
+            if (UiLayout.arranges(box)) {
                 final int page = target == null ? 0 : target.getInt("currentIndex");
                 final int index = UiLayout.index(s.doc, box, page, x, y, null);
                 final int fx = x, fy = y;
@@ -647,16 +649,20 @@ public final class VisualDesignerApp implements App, DomApp {
             Path fs = designFile(s.doc.form().name(), ".java");
             Files.write(fb, base.getBytes(StandardCharsets.UTF_8));
             if (Files.exists(fs)) {
-                s.msg = "Saved " + rel(fb) + "  (" + fs.getFileName() + " already exists and was left alone)";
+                s.msg = "Saved " + rel(fb) + modeNote(s) + "  (" + fs.getFileName() + " already exists and was left alone)";
             } else {
                 Files.write(fs, stub.getBytes(StandardCharsets.UTF_8));
-                s.msg = "Saved " + rel(fb) + " and created " + rel(fs);
+                s.msg = "Saved " + rel(fb) + modeNote(s) + " and created " + rel(fs);
             }
         } catch (IOException e) {
             s.msg = "Save failed: " + e.getMessage();
         } catch (IllegalArgumentException e) {
             s.msg = "Cannot generate: " + e.getMessage();
         }
+    }
+
+    private static String modeNote(State s) {
+        return JavaGenerator.usesFlex(s.doc) ? " [flex]" : " [absolute: " + JavaGenerator.flexProblem(s.doc) + "]";
     }
 
     /** Opens a generated <Form>Base.java: the design is read from its @RioForm annotation. */
@@ -919,7 +925,13 @@ public final class VisualDesignerApp implements App, DomApp {
         s.code.style("display", design ? "none" : "block");
         if (s.view == View.RIOUI) s.code.setText(UiSerializer.serialize(s.doc));
         else if (s.view == View.JAVA) {
-            try { s.code.setText(JavaGenerator.generate(s.doc)); }
+            try {
+                String why = JavaGenerator.flexProblem(s.doc);
+                String note = why == null
+                    ? "// Flex output: nested Box/Split, grows with the window.\n\n"
+                    : "// Absolute output (flat Panel): " + why + ".\n// Give the form and every container a layout to get nested Box/Split that grow with the window.\n\n";
+                s.code.setText(note + JavaGenerator.generate(s.doc));
+            }
             catch (IllegalArgumentException e) { s.code.setText("// Cannot generate Java:\n// " + e.getMessage() + "\n"); }
         }
 
@@ -932,6 +944,7 @@ public final class VisualDesignerApp implements App, DomApp {
             UiComponent par = s.doc.parentOf(c);
             String where = par != null && par.type().equals("TabWidget") ? "  [tab " + c.page() + "]" : "";
             if (UiLayout.hasLayout(c)) where += "  [" + layoutTag(c) + "]";
+            if (c.type().equals("Split")) where += "  [" + c.get("orientation") + " split]";
             tree.add(new ActionList.Item(String.valueOf(c.id()), ind + c.name() + "  (" + c.type() + ")" + where, c.spec().icon, "", null));
         }
         s.inspector.setItems(tree);

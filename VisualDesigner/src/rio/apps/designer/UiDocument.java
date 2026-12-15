@@ -334,6 +334,7 @@ public final class UiDocument {
     public void reparent(UiComponent c, int newParent, int page, int absX, int absY) {
         UiComponent p = newParent == 0 ? null : byId(newParent);
         if (newParent != 0 && (p == null || !p.isContainer())) throw new IllegalArgumentException("not a container");
+        if (p != null && c.parentId() != newParent) checkRoom(p);
         if (p != null && (p == c || isAncestor(c, p))) throw new IllegalArgumentException("cannot put a container inside itself");
         int px = p == null ? 0 : absX(p) + contentX(p), py = p == null ? 0 : absY(p) + contentY(p);
         int pg = p != null && p.type().equals("TabWidget") ? Math.max(0, Math.min(page, pageCount(p) - 1)) : 0;
@@ -358,6 +359,7 @@ public final class UiDocument {
         if (parent != 0) {
             UiComponent p = byId(parent);
             if (p == null || !p.isContainer()) { widgets.remove(c); throw new IllegalArgumentException("not a container"); }
+            try { checkRoom(p); } catch (IllegalArgumentException e) { widgets.remove(c); throw e; }
             int pg = p.type().equals("TabWidget") ? Math.max(0, Math.min(page, pageCount(p) - 1)) : 0;
             widgets.remove(c);
             c.setParent(parent, pg);
@@ -365,6 +367,14 @@ public final class UiDocument {
             widgets.add(widgets.indexOf(st.get(st.size() - 1)) + 1, c);
         }
         return c;
+    }
+
+    /** A Split holds exactly two panes; refuses a third. */
+    private void checkRoom(UiComponent box) {
+        if (!box.type().equals("Split")) return;
+        int n = 0;
+        for (UiComponent k : widgets) if (k.parentId() == box.id()) n++;
+        if (n >= 2) throw new IllegalArgumentException(box.name() + " already has two panes; put a GroupBox with a layout in a pane to hold more");
     }
 
     /** Re-arranges the children of every container that has a layout. */
