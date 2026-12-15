@@ -52,14 +52,31 @@ public final class UiParser {
             } else {
                 throw err(i + 1, "expected 'form' or 'widget', got '" + kind + "'");
             }
+            String parentName = kv.remove("parent"), pageText = kv.remove("page");
+            if (kind.equals("form") && (parentName != null || pageText != null)) throw err(i + 1, "the form has no parent");
             boolean hasName = kv.containsKey("name");
             apply(d, c, kv, i + 1);
             if (!kind.equals("form")) {
                 if (!hasName) throw err(i + 1, "missing name");
                 if (d.byName(c.name()) != null) throw err(i + 1, "duplicate name " + c.name());
+                if (parentName != null) {
+                    UiComponent p = d.byName(parentName);
+                    if (p == null || p.id() == 0) throw err(i + 1, "parent '" + parentName + "' must be a container defined on an earlier line");
+                    if (!p.isContainer()) throw err(i + 1, "parent '" + parentName + "' is a " + p.type() + ", not a container");
+                    int page = 0;
+                    if (pageText != null) {
+                        if (!p.type().equals("TabWidget")) throw err(i + 1, "page= is only valid inside a TabWidget");
+                        try { page = Integer.parseInt(pageText); } catch (NumberFormatException e) { throw err(i + 1, "page must be a number"); }
+                        if (page < 0 || page >= UiDocument.pageCount(p)) throw err(i + 1, "page " + page + " does not exist in " + p.name());
+                    }
+                    c.setParent(p.id(), page);
+                } else if (pageText != null) {
+                    throw err(i + 1, "page= without parent=");
+                }
                 d.addLoaded(c);
             }
         }
+        d.normalize();
         return d;
     }
 

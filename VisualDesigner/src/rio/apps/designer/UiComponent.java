@@ -15,6 +15,10 @@ public final class UiComponent {
     private final String type;
     private String name;
     private int x, y, width, height;
+    /** Id of the containing GroupBox/TabWidget, or 0 for the form. x/y are relative to it. */
+    private int parentId;
+    /** For children of a TabWidget: the tab index they belong to. */
+    private int page;
     private final Map<String, String> props = new LinkedHashMap<>();
 
     public UiComponent(int id, String type, String name) {
@@ -33,6 +37,9 @@ public final class UiComponent {
     public int width() { return width; }
     public int height() { return height; }
     public UiTypes.Spec spec() { return UiTypes.spec(type); }
+    public int parentId() { return parentId; }
+    public int page() { return page; }
+    public boolean isContainer() { return spec().container; }
 
     public String get(String key) {
         switch (key) {
@@ -78,9 +85,12 @@ public final class UiComponent {
     UiComponent copy(int newId, String newName) {
         UiComponent c = new UiComponent(newId, type, newName);
         c.x = x; c.y = y; c.width = width; c.height = height;
+        c.parentId = parentId; c.page = page;
         c.props.putAll(props);
         return c;
     }
+
+    void setParent(int parentId, int page) { this.parentId = parentId; this.page = Math.max(0, page); }
 
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 }

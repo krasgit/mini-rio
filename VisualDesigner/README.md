@@ -5,6 +5,12 @@ Qt-Designer-style form designer for Rio. Open it from the Designer icon on the d
 - Widget Box (left), form canvas, Object Inspector and Property Editor (right).
 - Drag/resize/multi-select, grid + snap, align/order, undo/redo, preview.
 - `designs/<name>.rio-ui` is the text format (`rio-ui 2`; `rio-ui 1` files still load).
+- Containers: **GroupBox** and **TabWidget**. Drop or drag widgets into them; moving a container moves
+  its contents, deleting it deletes them. Click a tab on the canvas to edit that page; a widget on another
+  tab is selected (and its tab shown) from the Object Inspector. In the file a child has
+  `parent=<name>` (and `page=<n>` in a TabWidget) and x/y relative to the parent.
+- The generated code stays one flat `Panel` with absolute positions; `updatePages()` shows only the
+  widgets of each TabWidget's current tab.
 
 ## Java, like Qt's uic
 

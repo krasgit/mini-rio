@@ -14,12 +14,14 @@ import java.util.List;
  *
  * Wire ops (ACTION op=... value=...):
  *   select  "1,2,3"            ids, empty = nothing (the form)
- *   geom    "id:x:y:w:h;..."   final boxes after a drag/resize
+ *   geom    "id:x:y:w:h;..."   final boxes after a resize (absolute)
+ *   move    "px:py|id:x:y:w:h;..."  a drag ended at pointer (px,py); boxes are absolute
  *   drop    "Type:x:y"         a palette entry was dropped
  *   nudge   "dx:dy:dw:dh"       arrow keys: move and/or resize the selection by these pixels
  *   edit    "id:text"          in-place text edit committed
  *   form    "w:h"              the form itself was resized
  *   key     "ctrl+shift+z"     a keyboard shortcut pressed on the canvas
+ *   tab     "id:index"         a tab of a TabWidget item was clicked
  *   cmd     "delete"           a context-menu command
  */
 public class DesignCanvas extends AbstractWidget {
@@ -29,12 +31,22 @@ public class DesignCanvas extends AbstractWidget {
         public final int x, y, w, h, minW, minH;
         public final String name, type, text, line;
         public final boolean editable;
+        /** Id of the containing item (0 = the form) and whether this item can hold others. */
+        public final int parent;
+        public final boolean container;
 
         public Item(int id, int x, int y, int w, int h, int minW, int minH,
                     String name, String type, boolean editable, String text, String line) {
+            this(id, x, y, w, h, minW, minH, name, type, editable, text, line, 0, false);
+        }
+
+        /** x/y are absolute form coordinates. */
+        public Item(int id, int x, int y, int w, int h, int minW, int minH,
+                    String name, String type, boolean editable, String text, String line, int parent, boolean container) {
             this.id = id; this.x = x; this.y = y; this.w = w; this.h = h; this.minW = minW; this.minH = minH;
             this.name = name; this.type = type; this.editable = editable;
             this.text = text == null ? "" : text; this.line = line == null ? "" : line;
+            this.parent = parent; this.container = container;
         }
     }
 
@@ -42,12 +54,19 @@ public class DesignCanvas extends AbstractWidget {
         void select(List<Integer> ids);
         /** Each entry is {id, x, y, w, h}. */
         void geometry(List<int[]> boxes);
+        /**
+         * A drag ended: the widgets in {@code boxes} ({id, x, y, w, h}, absolute) were moved and the pointer
+         * was released at (px, py), which decides the container they land in.
+         */
+        void move(int px, int py, List<int[]> boxes);
         void drop(String type, int x, int y);
         /** Keyboard move/resize relative to the current boxes, in pixels. */
         void nudge(int dx, int dy, int dw, int dh);
         void edit(int id, String text);
         void formSize(int w, int h);
         void key(String combo);
+        /** A tab of a TabWidget item was clicked on the canvas. */
+        void tab(int id, int index);
         void command(String name);
     }
 
@@ -100,7 +119,8 @@ public class DesignCanvas extends AbstractWidget {
               .append(it.minW).append('\u0001').append(it.minH).append('\u0001')
               .append(Wire.encode(it.name)).append('\u0001').append(Wire.encode(it.type)).append('\u0001')
               .append(it.editable ? 1 : 0).append('\u0001').append(Wire.encode(it.text)).append('\u0001')
-              .append(Wire.encode(it.line));
+              .append(Wire.encode(it.line)).append('\u0001')
+              .append(it.parent).append('\u0001').append(it.container ? 1 : 0);
         }
         sb.append(" style=").append(encodeStyles());
         return sb.toString();
@@ -118,20 +138,16 @@ public class DesignCanvas extends AbstractWidget {
             }
             listener.select(ids);
         } else if ("geom".equals(op)) {
-            List<int[]> boxes = new ArrayList<int[]>();
-            for (String entry : v.split(";")) {
-                String[] f = entry.split(":");
-                if (f.length != 5) continue;
-                int[] box = new int[5];
-                boolean ok = true;
-                for (int i = 0; i < 5; i++) {
-                    Integer n = parseInt(f[i]);
-                    if (n == null) { ok = false; break; }
-                    box[i] = n.intValue();
-                }
-                if (ok) boxes.add(box);
-            }
+            List<int[]> boxes = boxes(v);
             if (!boxes.isEmpty()) listener.geometry(boxes);
+        } else if ("move".equals(op)) {
+            int bar = v.indexOf('|');
+            if (bar < 0) return;
+            String[] pt = v.substring(0, bar).split(":");
+            if (pt.length != 2) return;
+            Integer px = parseInt(pt[0]), py = parseInt(pt[1]);
+            List<int[]> boxes = boxes(v.substring(bar + 1));
+            if (px != null && py != null && !boxes.isEmpty()) listener.move(px.intValue(), py.intValue(), boxes);
         } else if ("drop".equals(op)) {
             String[] f = v.split(":");
             if (f.length != 3) return;
@@ -152,11 +168,33 @@ public class DesignCanvas extends AbstractWidget {
             if (f.length != 2) return;
             Integer w = parseInt(f[0]), h = parseInt(f[1]);
             if (w != null && h != null) listener.formSize(w.intValue(), h.intValue());
+        } else if ("tab".equals(op)) {
+            String[] f = v.split(":");
+            if (f.length != 2) return;
+            Integer id = parseInt(f[0]), idx = parseInt(f[1]);
+            if (id != null && idx != null) listener.tab(id.intValue(), idx.intValue());
         } else if ("key".equals(op)) {
             listener.key(v);
         } else if ("cmd".equals(op)) {
             listener.command(v);
         }
+    }
+
+    private static List<int[]> boxes(String v) {
+        List<int[]> boxes = new ArrayList<int[]>();
+        for (String entry : v.split(";")) {
+            String[] f = entry.split(":");
+            if (f.length != 5) continue;
+            int[] box = new int[5];
+            boolean ok = true;
+            for (int i = 0; i < 5; i++) {
+                Integer n = parseInt(f[i]);
+                if (n == null) { ok = false; break; }
+                box[i] = n.intValue();
+            }
+            if (ok) boxes.add(box);
+        }
+        return boxes;
     }
 
     private static Integer parseInt(String s) {

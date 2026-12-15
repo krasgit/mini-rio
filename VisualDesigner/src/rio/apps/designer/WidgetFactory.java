@@ -5,6 +5,8 @@ import rio.ui.Button;
 import rio.ui.Checkbox;
 import rio.ui.Divider;
 import rio.ui.Dropdown;
+import rio.ui.Frame;
+import rio.ui.TabWidget;
 import rio.ui.Label;
 import rio.ui.ProgressBar;
 import rio.ui.RadioGroup;
@@ -57,7 +59,13 @@ public final class WidgetFactory {
     public static Widget build(UiComponent c) {
         AbstractWidget w;
         String type = c.type();
-        if (type.equals("Button")) {
+        if (type.equals("GroupBox")) {
+            w = new Frame(0, 0, c.get("title"));
+        } else if (type.equals("TabWidget")) {
+            List<String> it = items(c.get("items"));
+            if (it.isEmpty()) it.add("(empty)");
+            w = new TabWidget(0, 0, it, Math.min(c.getInt("currentIndex"), it.size() - 1), null);
+        } else if (type.equals("Button")) {
             Button b = new Button(0, 0, c.get("text"), null);
             b.setEnabled(c.getBool("enabled"));
             if (!c.get("confirm").isEmpty()) b.confirm(c.get("confirm"));

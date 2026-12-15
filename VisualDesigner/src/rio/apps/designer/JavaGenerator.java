@@ -18,6 +18,7 @@ public final class JavaGenerator {
     static String fieldType(String type) {
         if (type.equals("ListBox")) return "ActionList";
         if (type.equals("Image")) return "ImageWidget";
+        if (type.equals("GroupBox")) return "Frame";
         return type;
     }
 
@@ -30,6 +31,7 @@ public final class JavaGenerator {
         if (type.equals("Slider") && key.equals("onChange")) return "int value";
         if (type.equals("ListBox") && key.equals("onSelect")) return "String item";
         if (type.equals("Tabs") && key.equals("onChange")) return "int index";
+        if (type.equals("TabWidget") && key.equals("onChange")) return "int index";
         return null;
     }
 
@@ -123,9 +125,13 @@ public final class JavaGenerator {
         if (!h.sigs.isEmpty()) o.append('\n');
 
         o.append("    public ").append(baseName(d)).append("() {\n");
-        for (UiComponent c : d.components()) construct(o, c);
+        for (UiComponent c : d.components()) construct(o, d, c);
         for (UiComponent c : d.components()) o.append("        panel.add(").append(c.name()).append(");\n");
+        boolean tabs = false;
+        for (UiComponent c : d.components()) if (c.type().equals("TabWidget")) tabs = true;
+        if (tabs) o.append("        updatePages();\n");
         o.append("    }\n\n");
+        if (tabs) pages(o, d);
 
         o.append("    private static <T extends AbstractWidget> T place(T w, int x, int y, int width, int height) {\n");
         o.append("        w.style(\"left\", x + \"px\");\n        w.style(\"top\", y + \"px\");\n");
@@ -158,10 +164,35 @@ public final class JavaGenerator {
         return h;
     }
 
-    private static void construct(StringBuilder o, UiComponent c) {
+    /**
+     * The runtime is one flat Panel, so a TabWidget's pages are emulated: every widget below a TabWidget
+     * is shown only while the tabs on its path point at its page. Called once and on every tab switch.
+     */
+    private static void pages(StringBuilder o, UiDocument d) {
+        o.append("    /** Shows the widgets of the current tab of every TabWidget and hides the rest. */\n");
+        o.append("    private void updatePages() {\n");
+        for (UiComponent c : d.components()) {
+            StringBuilder cond = new StringBuilder();
+            UiComponent child = c;
+            for (UiComponent p = d.parentOf(c); p != null; child = p, p = d.parentOf(p)) {
+                if (!p.type().equals("TabWidget")) continue;
+                if (cond.length() > 0) cond.append(" && ");
+                cond.append(p.name()).append(".activeIndex() == ").append(child.page());
+            }
+            if (cond.length() == 0) continue;
+            o.append("        ").append(c.name()).append(".style(\"display\", ").append(cond).append(" ? \"\" : \"none\");\n");
+        }
+        o.append("    }\n\n");
+    }
+
+    private static void construct(StringBuilder o, UiDocument d, UiComponent c) {
         String type = c.type(), n = c.name();
         String expr;
-        if (type.equals("Button")) {
+        if (type.equals("GroupBox")) {
+            expr = "new Frame(0, 0, " + quote(c.get("title")) + ")";
+        } else if (type.equals("TabWidget")) {
+            expr = "new TabWidget(0, 0, " + list(c.get("items")) + ", " + c.getInt("currentIndex") + ", null)";
+        } else if (type.equals("Button")) {
             String h = call(c, "onClick");
             expr = "new Button(0, 0, " + quote(c.get("text")) + ", " + (h == null ? "null" : "() -> this." + h + "()") + ")";
         } else if (type.equals("Checkbox")) {
@@ -206,7 +237,11 @@ public final class JavaGenerator {
             expr = "new Label(0, 0, " + quote(c.get("text")) + ")";
         }
         o.append("        ").append(n).append(" = place(").append(expr).append(", ")
-         .append(c.x()).append(", ").append(c.y()).append(", ").append(c.width()).append(", ").append(c.height()).append(");\n");
+         .append(d.absX(c)).append(", ").append(d.absY(c)).append(", ").append(c.width()).append(", ").append(c.height()).append(");\n");
+        if (type.equals("TabWidget")) {
+            String h = call(c, "onChange");
+            o.append("        ").append(n).append(".onSwitch(index -> { updatePages();").append(h == null ? "" : " this." + h + "(index);").append(" });\n");
+        }
         if (type.equals("Button") && !c.getBool("enabled")) o.append("        ").append(n).append(".setEnabled(false);\n");
         if (type.equals("Button") && !c.get("confirm").isEmpty()) o.append("        ").append(n).append(".confirm(").append(quote(c.get("confirm"))).append(");\n");
         if (type.equals("Button") && !c.get("hotkey").isEmpty()) o.append("        ").append(n).append(".hotkey(").append(quote(c.get("hotkey"))).append(");\n");

@@ -332,6 +332,17 @@ body.rw-resizing-y, body.rw-resizing-y *{ cursor:row-resize !important; }
 .rw-image{ display:block; }
 
 .rw-tabs{ display:flex; gap:4px; }
+/* Frame (group box) and TabWidget only draw chrome; their contents are sibling widgets placed on top. */
+.rw-frame{
+  box-sizing:border-box; border:1px solid var(--border-active); border-radius:5px; margin-top:0;
+}
+.rw-frame-title{
+  position:absolute; top:-8px; left:10px; padding:0 5px; font-size:11.5px; line-height:16px;
+  color:var(--ink-soft); background:var(--win-bg); white-space:nowrap;
+}
+.rw-tabwidget{ box-sizing:border-box; display:flex; flex-direction:column; }
+.rw-tabwidget-bar{ display:flex; gap:2px; flex:none; padding-left:4px; }
+.rw-tabwidget-page{ flex:1; border:1px solid var(--border-active); border-radius:0 5px 5px 5px; margin-top:-1px; }
 .rw-tab-chip{
   font-size:11.5px; padding:4px 10px; border-radius:5px 5px 0 0; cursor:pointer;
   background:var(--tag-bg); color:var(--ink-soft); border:1px solid var(--border); border-bottom:none;

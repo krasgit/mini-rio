@@ -14,7 +14,7 @@ public class DesignerTests {
     static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
 
     public static void main(String[] a) {
-        model(); schema(); newTypes(); files(); layout(); history(); generator(); app();
+        model(); schema(); newTypes(); containers(); files(); layout(); history(); generator(); app();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -59,7 +59,7 @@ public class DesignerTests {
     }
 
     static void schema() {
-        check("15 widget types", UiTypes.all().size() == 15);
+        check("17 widget types", UiTypes.all().size() == 17);
         boolean allOk = true;
         for (UiTypes.Spec s : UiTypes.all()) {
             UiDocument d = new UiDocument();
@@ -119,6 +119,126 @@ public class DesignerTests {
                 check("and runs: tab signal fires, 4 widgets described", p.waitFor() == 0 && out.equals("tab=0\n4\n"), out);
             }
         } catch (Exception e) { check("compile new types: " + e, false); }
+    }
+
+    static void containers() {
+        UiDocument d = new UiDocument();
+        UiComponent g = d.add("GroupBox", 20, 20);
+        UiComponent b = d.addTo("Button", g.id(), 0, 10, 30);
+        UiComponent tw = d.add("TabWidget", 260, 20);
+        UiComponent t0 = d.addTo("Label", tw.id(), 0, 8, 40);
+        UiComponent t1 = d.addTo("Checkbox", tw.id(), 1, 8, 40);
+        UiComponent inner = d.addTo("GroupBox", tw.id(), 1, 8, 70);
+        UiComponent deep = d.addTo("TextField", inner.id(), 0, 4, 20);
+        check("child coordinates are relative, absolute adds the parents", d.absX(b) == 30 && d.absY(b) == 50 && d.absX(deep) == 260 + 8 + 4 && d.absY(deep) == 20 + 70 + 20);
+        check("depth", d.depth(b) == 1 && d.depth(deep) == 2 && d.depth(g) == 0);
+        check("list keeps children right after their container", d.components().indexOf(b) == d.components().indexOf(g) + 1
+            && d.components().indexOf(deep) == d.components().indexOf(inner) + 1);
+        check("only the current tab's page is visible", d.isVisible(t0) && !d.isVisible(t1) && !d.isVisible(deep) && d.isVisible(b));
+        d.setProperty(tw, "currentIndex", "1");
+        check("switching the tab shows the other page (and nested contents)", !d.isVisible(t0) && d.isVisible(t1) && d.isVisible(deep));
+        d.setProperty(tw, "currentIndex", "0");
+        check("reveal switches the tabs on the path", d.reveal(deep) && d.isVisible(deep) && tw.getInt("currentIndex") == 1);
+        check("cannot put a widget into a non-container", throwsIAE(() -> d.addTo("Label", b.id(), 0, 0, 0)));
+        check("cannot put a container inside itself", throwsIAE(() -> d.reparent(tw, inner.id(), 0, 0, 0)) && throwsIAE(() -> d.reparent(g, g.id(), 0, 0, 0)));
+        // moving the container moves the contents
+        d.move(Arrays.asList(Integer.valueOf(g.id())), 16, 8);
+        check("moving a container carries its children", d.absX(b) == 46 && d.absY(b) == 58 && b.x() == 10);
+        d.move(Arrays.asList(Integer.valueOf(g.id()), Integer.valueOf(b.id())), 4, 0);
+        check("a child selected together with its container moves once", d.absX(b) == 50 && b.x() == 10);
+        // reparent out of and into containers, keeping the screen position
+        d.reparent(b, 0, 0, 300, 250);
+        check("drag out of a container: parent is the form, position absolute", b.parentId() == 0 && b.x() == 300 && b.y() == 250);
+        d.reparent(b, g.id(), 0, d.absX(g) + 5, d.absY(g) + 6);
+        check("drag into a container: relative position", b.parentId() == g.id() && b.x() == 5 && b.y() == 6);
+        d.reparent(b, tw.id(), 7, d.absX(tw) + 1, d.absY(tw) + 1);
+        check("page is clamped to the existing tabs", b.parentId() == tw.id() && b.page() == 1);
+        d.setPage(b, 0);
+        check("setPage moves to another tab", b.page() == 0);
+        check("setPage outside a TabWidget is refused", throwsIAE(() -> d.setPage(g, 0)));
+        d.setProperty(tw, "items", "Only");
+        check("removing tabs pulls children onto the last remaining tab", t1.page() == 0 && inner.page() == 0);
+        d.setProperty(tw, "items", "A,B");
+        // z-order inside a container
+        UiComponent c2 = d.addTo("Label", g.id(), 0, 0, 0), c3 = d.addTo("Label", g.id(), 0, 0, 0);
+        d.sendToBack(Arrays.asList(Integer.valueOf(c3.id())));
+        check("send to back stays inside the container", d.components().indexOf(c3) == d.components().indexOf(g) + 1 && c3.parentId() == g.id());
+        d.bringToFront(Arrays.asList(Integer.valueOf(tw.id())));
+        List<UiComponent> all = d.components();
+        int last = 0; for (UiComponent k : d.subtree(tw)) last = Math.max(last, all.indexOf(k));
+        check("bring a container to front carries its whole subtree", last == all.size() - 1 && all.indexOf(tw) == all.size() - d.subtree(tw).size(), all.indexOf(tw) + "/" + all.size() + " subtree=" + d.subtree(tw).size());
+        // align uses absolute coordinates across different parents
+        UiComponent top = d.add("Button", 400, 300);
+        d.align(Arrays.asList(Integer.valueOf(top.id()), Integer.valueOf(c2.id())), UiDocument.Align.LEFT);
+        check("align left across parents compares absolute x", d.absX(top) == d.absX(c2));
+        // duplicate / copy / paste subtrees
+        int before = d.size();
+        List<Integer> dup = d.duplicate(Arrays.asList(Integer.valueOf(inner.id())), 8, 8);
+        UiComponent ni = d.byId(dup.get(0).intValue());
+        check("duplicate copies the container with its contents, in the same parent", d.size() == before + 2 && ni.parentId() == tw.id() && ni.page() == inner.page() && d.namesUnique());
+        check("duplicated child points at the duplicated container", d.subtree(ni).size() == 2 && d.subtree(ni).get(1).parentId() == ni.id());
+        List<UiComponent> clip = d.snapshot(Arrays.asList(Integer.valueOf(inner.id()), Integer.valueOf(deep.id())));
+        check("snapshot of a container and its child is one tree", clip.size() == 2 && clip.get(0).parentId() == 0);
+        check("snapshot root keeps its absolute position", clip.get(0).x() == d.absX(inner) && clip.get(0).y() == d.absY(inner));
+        List<Integer> pasted = d.paste(clip, 16, 16);
+        UiComponent pr = d.byId(pasted.get(0).intValue());
+        check("paste creates the tree on the form", pasted.size() == 1 && pr.parentId() == 0 && d.subtree(pr).size() == 2 && d.namesUnique());
+        int n0 = d.size();
+        d.remove(Arrays.asList(Integer.valueOf(tw.id())));
+        check("deleting a container deletes its contents", d.byId(deep.id()) == null && d.byId(t0.id()) == null && d.size() < n0 - 4);
+
+        // file format
+        UiDocument f = new UiDocument();
+        UiComponent fg = f.add("GroupBox", 10, 10); f.setProperty(fg, "name", "box");
+        UiComponent ft = f.add("TabWidget", 200, 10); f.setProperty(ft, "name", "tabs"); f.setProperty(ft, "items", "One,Two,Three");
+        f.addTo("Button", fg.id(), 0, 5, 25); f.addTo("Label", ft.id(), 2, 5, 40); f.addTo("Slider", ft.id(), 1, 5, 40);
+        String s = UiSerializer.serialize(f);
+        check("children carry parent= and, in a TabWidget, page=", s.contains(" parent=box ") && s.contains(" parent=tabs page=2 ") && !s.contains("type=GroupBox parent"));
+        UiDocument r = UiParser.parse(s);
+        check("containers round trip through the file", UiSerializer.serialize(r).equals(s));
+        check("parsed hierarchy is real", r.byName("button1").parentId() == r.byName("box").id() && r.byName("label1").page() == 2);
+        String[] bad = {
+            "rio-ui 2\nwidget type=Label name=a parent=nobody\n",
+            "rio-ui 2\nwidget type=Label name=a\nwidget type=Label name=b parent=a\n",
+            "rio-ui 2\nwidget type=Label name=b parent=g\nwidget type=GroupBox name=g\n",
+            "rio-ui 2\nwidget type=GroupBox name=g\nwidget type=Label name=b parent=g page=0\n",
+            "rio-ui 2\nwidget type=TabWidget name=t items=A,B\nwidget type=Label name=b parent=t page=5\n",
+            "rio-ui 2\nwidget type=Label name=b page=1\n",
+            "rio-ui 2\nform parent=x\n",
+            "rio-ui 2\nwidget type=TabWidget name=t\nwidget type=Label name=b parent=t page=x\n"
+        };
+        for (int i = 0; i < bad.length; i++) { final String bb = bad[i]; check("bad container file #" + i + " rejected", throwsIAE(() -> UiParser.parse(bb))); }
+        String old = "rio-ui 2\nform name=MainForm\nwidget type=Label name=l x=1 y=2\n";
+        check("files without containers still load", UiParser.parse(old).byName("l").parentId() == 0);
+        UiDocument rw = new UiDocument(); rw.replaceWith(r);
+        check("replaceWith (undo) keeps the hierarchy", UiSerializer.serialize(rw).equals(s));
+
+        // generator: flat panel, absolute geometry, pages emulated
+        String src = JavaGenerator.generate(f);
+        check("containers generate Frame and TabWidget members", src.contains("public final Frame box;") && src.contains("public final TabWidget tabs;"));
+        check("children are placed at absolute positions", src.contains("place(new Button(0, 0, \"Button\", null), 15, 35, 96, 28)"));
+        check("pages are emulated with updatePages()", src.contains("private void updatePages()") && src.contains("label1.style(\"display\", tabs.activeIndex() == 2 ? \"\" : \"none\")")
+            && src.contains("tabs.onSwitch(index -> { updatePages(); })"));
+        check("the generated base imports back with the hierarchy", UiSerializer.serialize(JavaImport.parse(src)).equals(s));
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("genc");
+            java.nio.file.Files.write(dir.resolve("MainFormBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class DC {\n"
+                + " public static void main(String[] a) { MainFormBase f = new MainFormBase();\n"
+                + "  System.out.println(f.label1.getStyle(\"display\") + \"|\" + f.slider1.getStyle(\"display\") + \"|\" + f.button1.getStyle(\"display\"));\n"
+                + "  f.tabs.onAction(\"switch\", \"1\");\n"
+                + "  System.out.println(f.label1.getStyle(\"display\") + \"|\" + f.slider1.getStyle(\"display\"));\n } }\n";
+            java.nio.file.Files.write(dir.resolve("DC.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("MainFormBase.java").toString(), dir.resolve("DC.java").toString());
+            check("generated containers compile" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process pr2 = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "DC").redirectErrorStream(true).start();
+                String out = new String(pr2.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                check("switching tabs at run time shows the right page", pr2.waitFor() == 0 && out.equals("none|none|null\nnone|\n"), out);
+            }
+        } catch (Exception e) { check("compile containers: " + e, false); }
     }
 
     static void check(String name, boolean ok, String detail) { check(name + (ok ? "" : " -> " + detail), ok); }

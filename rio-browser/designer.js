@@ -101,7 +101,8 @@
         id: parseInt(f[0], 10), x: parseInt(f[1], 10) || 0, y: parseInt(f[2], 10) || 0,
         w: parseInt(f[3], 10) || 0, h: parseInt(f[4], 10) || 0,
         minW: parseInt(f[5], 10) || 1, minH: parseInt(f[6], 10) || 1,
-        name: dec(f[7]), type: dec(f[8]), editable: f[9] === "1", text: dec(f[10]), line: dec(f[11])
+        name: dec(f[7]), type: dec(f[8]), editable: f[9] === "1", text: dec(f[10]), line: dec(f[11]),
+        parent: parseInt(f[12], 10) || 0, container: f[13] === "1"
       });
     });
     return out;
@@ -184,6 +185,7 @@
         st.form.insertBefore(wrap, st.ghost);
       }
       wrap._d = item;
+      wrap.classList.toggle("dz-container", item.container);
       wrap.style.left = item.x + "px"; wrap.style.top = item.y + "px";
       wrap.style.width = item.w + "px"; wrap.style.height = item.h + "px";
       wrap.title = item.name + " (" + item.type + ")";
@@ -237,15 +239,37 @@
       g = { kind: "resize", dir: hh.dataset.h, start: pt, id, orig: { x: d.x, y: d.y, w: d.w, h: d.h }, min: { w: d.minW, h: d.minH }, moved: false };
     } else if (wrap) {
       const id = parseInt(wrap.dataset.id, 10);
+      // Clicking a tab of a TabWidget switches the page shown in the designer (like Qt Designer).
+      if (wrap._d.type === "TabWidget" && wrap._el) {
+        const chips = wrap._el.querySelectorAll(".rw-tab-chip");
+        for (let i = 0; i < chips.length; i++) {
+          const r = chips[i].getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom) {
+            if (!chips[i].classList.contains("active")) sendOp(st, "tab", id + ":" + i);
+            break;
+          }
+        }
+      }
       const additive = e.shiftKey || e.ctrlKey || e.metaKey;
       const was = st.sel.includes(id);
       let ids = st.sel.slice();
       if (additive) { if (!was) ids.push(id); }
       else if (!was) ids = [id];
       if (ids.join() !== st.sel.join()) selectLocal(st, ids, true);
-      const orig = new Map();
-      ids.forEach((i) => { const w2 = st.items.get(i); if (w2) orig.set(i, { x: w2._d.x, y: w2._d.y, w: w2._d.w, h: w2._d.h }); });
-      g = { kind: "move", start: pt, primary: id, orig, moved: false, toggleOff: additive && was, additive };
+      // The dragged widgets are the selected roots; everything inside them follows along.
+      const sel = new Set(ids);
+      const isInSel = (d) => { for (let p = d.parent; p; ) { if (sel.has(p)) return true; const pw = st.items.get(p); p = pw ? pw._d.parent : 0; } return false; };
+      const roots = ids.filter((i) => { const w2 = st.items.get(i); return w2 && !isInSel(w2._d); });
+      const moving = new Set(roots);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        st.items.forEach((w2, i) => { if (!moving.has(i) && moving.has(w2._d.parent)) { moving.add(i); grew = true; } });
+      }
+      const orig = new Map(), rootBoxes = new Map();
+      moving.forEach((i) => { const w2 = st.items.get(i); orig.set(i, { x: w2._d.x, y: w2._d.y, w: w2._d.w, h: w2._d.h }); });
+      roots.forEach((i) => rootBoxes.set(i, orig.get(i)));
+      g = { kind: "move", start: pt, primary: id, orig, roots: rootBoxes, moving, moved: false, toggleOff: additive && was, additive };
     } else {
       g = { kind: "band", start: pt, additive: e.shiftKey || e.ctrlKey || e.metaKey, base: st.sel.slice(), moved: false, hits: [] };
     }
@@ -286,7 +310,8 @@
       let minX = Infinity, minY = Infinity;
       g.orig.forEach((b) => { minX = Math.min(minX, b.x); minY = Math.min(minY, b.y); });
       dx = Math.max(dx, -minX); dy = Math.max(dy, -minY);
-      g.dx = dx; g.dy = dy;
+      g.dx = dx; g.dy = dy; g.end = pt;
+      markDropTarget(st, g, pt);
       g.orig.forEach((b, id) => {
         const wrap = st.items.get(id);
         wrap.style.left = (b.x + dx) + "px"; wrap.style.top = (b.y + dy) + "px";
@@ -344,11 +369,13 @@
     hideTip(st);
     st.band.style.display = "none";
     if (cancelled) { revert(st, g); return; }
+    markDropTarget(st, null, null);
     if (g.kind === "move") {
       if (g.moved && (g.dx || g.dy)) {
         const parts = [];
-        g.orig.forEach((b, id) => parts.push(id + ":" + (b.x + g.dx) + ":" + (b.y + g.dy) + ":" + b.w + ":" + b.h));
-        sendOp(st, "geom", parts.join(";"));
+        g.roots.forEach((b, id) => parts.push(id + ":" + (b.x + g.dx) + ":" + (b.y + g.dy) + ":" + b.w + ":" + b.h));
+        const p = g.end || g.start;
+        sendOp(st, "move", Math.round(p.x) + ":" + Math.round(p.y) + "|" + parts.join(";"));
       } else if (g.moved) {
         revert(st, g);
       } else if (g.toggleOff) {
@@ -368,6 +395,23 @@
         selectLocal(st, [], true);
       }
     }
+  }
+
+  /* The container a drag/drop at pt would land in: the topmost container under the point, not being moved. */
+  function containerAt(st, pt, exclude) {
+    let best = null;
+    st.items.forEach((wrap, id) => {
+      const d = wrap._d;
+      if (!d.container || (exclude && exclude.has(id))) return;
+      if (pt.x >= d.x && pt.x < d.x + d.w && pt.y >= d.y && pt.y < d.y + d.h) best = wrap; // later = higher
+    });
+    return best;
+  }
+
+  function markDropTarget(st, g, pt) {
+    const target = g && pt ? containerAt(st, pt, g.moving) : null;
+    st.items.forEach((wrap) => wrap.classList.toggle("dz-drop", wrap === target));
+    st.form.classList.toggle("dz-drop-form", !!g && !target);
   }
 
   /* Put the DOM back to the last state the server sent (used by Escape and by no-op drags). */
@@ -497,7 +541,10 @@
 
   /* ---------- drag and drop from the widget box ---------- */
 
-  function hideGhost(st) { st.ghost.style.display = "none"; }
+  function hideGhost(st) {
+    st.ghost.style.display = "none";
+    st.items.forEach((wrap) => wrap.classList.remove("dz-drop"));
+  }
 
   function bind(st) {
     const f = st.form;
@@ -526,6 +573,8 @@
       e.dataTransfer.dropEffect = "copy";
       const pt = pointIn(st, e);
       const x = Math.max(0, snapV(st, pt.x, e.altKey)), y = Math.max(0, snapV(st, pt.y, e.altKey));
+      const target = containerAt(st, pt, null);
+      st.items.forEach((wrap) => wrap.classList.toggle("dz-drop", wrap === target));
       st.ghost.style.display = "block";
       st.ghost.style.left = x + "px"; st.ghost.style.top = y + "px";
       st.ghost.style.width = (d.w || 80) + "px"; st.ghost.style.height = (d.h || 24) + "px";

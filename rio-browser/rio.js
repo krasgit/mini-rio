@@ -1334,6 +1334,15 @@
       el = document.createElement("div");
       el.className = "rw-tabs";
       el._optionsCache = null;
+    } else if (type === "frame") {
+      el = document.createElement("div");
+      el.className = "rw-frame";
+      el.innerHTML = '<span class="rw-frame-title"></span>';
+    } else if (type === "tabwidget") {
+      el = document.createElement("div");
+      el.className = "rw-tabwidget";
+      el.innerHTML = '<div class="rw-tabwidget-bar"></div><div class="rw-tabwidget-page"></div>';
+      el._optionsCache = null;
     } else if (type === "table") {
       el = document.createElement("table");
       el.className = "rw-table";
@@ -3635,6 +3644,27 @@
           el.appendChild(chip);
         });
         el._optionsCache = cacheKey;
+      }
+    } else if (type === "frame") {
+      const t = decodeURIComponent(wkv.title || "");
+      const span = el.querySelector(".rw-frame-title");
+      span.textContent = t;
+      span.style.display = t ? "" : "none";
+    } else if (type === "tabwidget") {
+      const raw = wkv.labels || "";
+      const active = parseInt(wkv.active, 10) || 0;
+      const key = raw + "|" + active;
+      if (el._optionsCache !== key) {
+        const bar = el.querySelector(".rw-tabwidget-bar");
+        bar.innerHTML = "";
+        raw.split(",").filter((s) => s.length > 0).forEach((enc, i) => {
+          const chip = document.createElement("div");
+          chip.className = "rw-tab-chip" + (i === active ? " active" : "");
+          chip.textContent = decodeURIComponent(enc);
+          chip.addEventListener("click", () => send("ACTION id=" + w.id + " widget=" + wid + " op=switch value=" + i));
+          bar.appendChild(chip);
+        });
+        el._optionsCache = key;
       }
     } else if (type === "table") {
       const headersRaw = wkv.headers || "";

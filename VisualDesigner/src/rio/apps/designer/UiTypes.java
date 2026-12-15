@@ -39,14 +39,16 @@ public final class UiTypes {
         public final int defW, defH, minW, minH;
         /** Property edited in place by double-click on the canvas, or null. */
         public final String textKey;
+        /** True for widgets that hold children (GroupBox, TabWidget). */
+        public final boolean container;
         private final List<Prop> props;
         private final Map<String, Prop> byKey = new LinkedHashMap<>();
 
         Spec(String name, String group, String icon, String base, int defW, int defH, int minW, int minH,
-             String textKey, List<Prop> props) {
+             String textKey, boolean container, List<Prop> props) {
             this.name = name; this.group = group; this.icon = icon; this.base = base;
             this.defW = defW; this.defH = defH; this.minW = minW; this.minH = minH;
-            this.textKey = textKey; this.props = Collections.unmodifiableList(props);
+            this.textKey = textKey; this.container = container; this.props = Collections.unmodifiableList(props);
             for (Prop p : props) byKey.put(p.key, p);
         }
 
@@ -58,7 +60,7 @@ public final class UiTypes {
     /** Builds one Spec. */
     private static final class B {
         final List<Prop> props = new ArrayList<>();
-        final String name, group, icon, base; final int defW, defH, minW, minH; String textKey;
+        final String name, group, icon, base; final int defW, defH, minW, minH; String textKey; boolean container;
 
         B(String name, String group, String icon, String base, int defW, int defH, int minW, int minH) {
             this.name = name; this.group = group; this.icon = icon; this.base = base;
@@ -77,18 +79,25 @@ public final class UiTypes {
         }
         B text(String key, String label, String def) { return add(key, label, "Text", Kind.TEXT, def, 0, 0); }
         B editable(String key) { this.textKey = key; return this; }
+        B container() { this.container = true; return this; }
         B appearance() {
             add("color", "color", "Appearance", Kind.COLOR, "", 0, 0);
             add("background", "background", "Appearance", Kind.COLOR, "", 0, 0);
             return add("fontSize", "fontSize (px, 0 = default)", "Appearance", Kind.INT, "0", 0, 72);
         }
-        Spec build() { return new Spec(name, group, icon, base, defW, defH, minW, minH, textKey, props); }
+        Spec build() { return new Spec(name, group, icon, base, defW, defH, minW, minH, textKey, container, props); }
     }
 
     private static final Map<String, Spec> WIDGETS = new LinkedHashMap<>();
     private static final Spec FORM;
 
     static {
+        put(new B("GroupBox", "Containers", "▢", "groupBox", 220, 140, 40, 40).object().geometry(true).container()
+            .text("title", "title", "Group").editable("title").build());
+        put(new B("TabWidget", "Containers", "⊓", "tabWidget", 300, 200, 80, 60).object().geometry(true).container()
+            .add("items", "tabs (comma separated)", "Items", Kind.LIST, "Tab 1,Tab 2", 0, 0)
+            .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).build());
         put(new B("Button", "Buttons", "▭", "button", 96, 28, 16, 12).object().geometry(true)
             .text("text", "text", "Button").editable("text")
             .add("enabled", "enabled", "State", Kind.BOOL, "true", 0, 0)
@@ -184,7 +193,7 @@ public final class UiTypes {
         "panel", "handlers", "Handlers", "Adapter", "WIDTH", "HEIGHT", "TITLE",
         "toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait", "clone", "finalize",
         "Panel", "Button", "Label", "TextField", "Checkbox", "Dropdown", "RadioGroup", "Slider", "ProgressBar",
-        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
+        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "Frame", "TabWidget", "updatePages", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
         "Integer", "Boolean", "Math", "System"));
 
     private static final Pattern DATA_IMAGE = Pattern.compile(

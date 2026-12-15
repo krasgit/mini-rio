@@ -9,8 +9,10 @@ import java.util.Set;
 
 /**
  * The design: one form (id 0) plus an ordered list of widgets. List order is z-order, last is on top.
- * All edits that need validation go through {@link #setProperty}; geometry helpers snap nothing by
- * themselves, callers (the canvas) decide about the grid.
+ * Widgets may sit inside a container (GroupBox, TabWidget); their x/y are then relative to it, and the
+ * list keeps every container's descendants directly after it (so a container is always drawn below its
+ * children). All edits that need validation go through {@link #setProperty}; geometry helpers snap
+ * nothing by themselves, callers (the canvas) decide about the grid.
  */
 public final class UiDocument {
     private final UiComponent form = new UiComponent(0, "Form", "MainForm");
@@ -54,8 +56,10 @@ public final class UiDocument {
     int takeId() { return nextId++; }
     void clear() { widgets.clear(); nextId = 1; }
 
+    /** Removes the widgets and everything inside them. */
     public void remove(Collection<Integer> ids) {
-        widgets.removeIf(c -> ids.contains(c.id()));
+        final Set<Integer> all = withDescendants(ids);
+        widgets.removeIf(c -> all.contains(c.id()));
     }
 
     /** Validated property write. Name uniqueness is enforced here. */
@@ -68,74 +72,306 @@ public final class UiDocument {
             if (other != null && other != c) throw new IllegalArgumentException("name '" + v + "' is already used");
         }
         c.setRaw(key, v);
+        if (c.type().equals("TabWidget") && key.equals("items")) {
+            int n = pageCount(c);
+            for (UiComponent k : widgets) if (k.parentId() == c.id() && k.page() >= n) k.setParent(c.id(), n - 1);
+        }
     }
 
     public void setGeometry(UiComponent c, int x, int y, int w, int h) { c.setBounds(x, y, w, h); }
 
-    /** Moves widgets together; the whole group stops at the form edge so relative positions are kept. */
+    /**
+     * Moves widgets together (children follow their container automatically); the whole group stops at
+     * the edge of its container so relative positions are kept.
+     */
     public void move(Collection<Integer> ids, int dx, int dy) {
+        List<UiComponent> roots = roots(ids);
+        if (roots.isEmpty()) return;
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
-        for (UiComponent c : widgets) if (ids.contains(c.id())) { minX = Math.min(minX, c.x()); minY = Math.min(minY, c.y()); }
-        if (minX == Integer.MAX_VALUE) return;
+        for (UiComponent c : roots) { minX = Math.min(minX, c.x()); minY = Math.min(minY, c.y()); }
         int ddx = Math.max(dx, -minX), ddy = Math.max(dy, -minY);
-        for (UiComponent c : widgets) if (ids.contains(c.id())) c.setBounds(c.x() + ddx, c.y() + ddy, c.width(), c.height());
+        for (UiComponent c : roots) c.setBounds(c.x() + ddx, c.y() + ddy, c.width(), c.height());
     }
 
-    /** Copies the widgets (keeping their relative z-order), offset by dx,dy. Returns the new ids. */
+    /** Copies the widgets with everything inside them, offset by dx,dy, in the same parent. Returns the new root ids. */
     public List<Integer> duplicate(Collection<Integer> ids, int dx, int dy) {
-        List<UiComponent> src = new ArrayList<>();
-        for (UiComponent c : widgets) if (ids.contains(c.id())) src.add(c);
+        List<UiComponent> roots = roots(ids);
         List<Integer> out = new ArrayList<>();
-        for (UiComponent c : src) {
-            String base = stripDigits(c.name());
-            UiComponent n = c.copy(nextId++, freeName(base.isEmpty() ? c.spec().base : base));
-            n.setBounds(n.x() + dx, n.y() + dy, n.width(), n.height());
-            widgets.add(n);
-            out.add(n.id());
+        for (UiComponent r : roots) {
+            List<UiComponent> tree = subtree(r);
+            List<UiComponent> copies = copyTree(tree, r.parentId(), r.page());
+            UiComponent nr = copies.get(0);
+            nr.setBounds(nr.x() + dx, nr.y() + dy, nr.width(), nr.height());
+            insertSubtree(copies);
+            out.add(nr.id());
         }
         return out;
     }
 
-    /** Detached copies for the clipboard (ids and names are reassigned on paste). */
+    /** Detached copies for the clipboard: each selected widget with its contents, as a top-level tree. */
     public List<UiComponent> snapshot(Collection<Integer> ids) {
         List<UiComponent> out = new ArrayList<>();
-        for (UiComponent c : widgets) if (ids.contains(c.id())) out.add(c.copy(0, c.name()));
-        return out;
-    }
-
-    /** Adds copies of clipboard widgets, offset by dx,dy, with fresh ids and unique names. */
-    public List<Integer> paste(List<UiComponent> clip, int dx, int dy) {
-        List<Integer> out = new ArrayList<>();
-        for (UiComponent c : clip) {
-            String base = stripDigits(c.name());
-            UiComponent n = c.copy(nextId++, freeName(base.isEmpty() ? c.spec().base : base));
-            n.setBounds(n.x() + dx, n.y() + dy, n.width(), n.height());
-            widgets.add(n);
-            out.add(n.id());
+        for (UiComponent r : roots(ids)) {
+            int ax = absX(r), ay = absY(r);
+            List<UiComponent> tree = subtree(r);
+            for (int i = 0; i < tree.size(); i++) {
+                UiComponent c = tree.get(i).copy(tree.get(i).id(), tree.get(i).name());
+                if (i == 0) { c.setParent(0, 0); c.setBounds(ax, ay, c.width(), c.height()); }
+                out.add(c);
+            }
         }
         return out;
     }
 
-    // ---- z-order ----
-    public void bringToFront(Collection<Integer> ids) {
-        List<UiComponent> sel = take(ids); widgets.addAll(sel);
+    /** Adds the clipboard trees on the form, offset by dx,dy, with fresh ids and unique names. Returns the new root ids. */
+    public List<Integer> paste(List<UiComponent> clip, int dx, int dy) {
+        List<Integer> out = new ArrayList<>();
+        int i = 0;
+        while (i < clip.size()) {
+            // a clipboard root is a component whose parent is not in the clipboard
+            List<UiComponent> tree = new ArrayList<>();
+            tree.add(clip.get(i));
+            Set<Integer> inTree = new HashSet<>();
+            inTree.add(Integer.valueOf(clip.get(i).id()));
+            int j = i + 1;
+            while (j < clip.size() && inTree.contains(Integer.valueOf(clip.get(j).parentId()))) {
+                tree.add(clip.get(j));
+                inTree.add(Integer.valueOf(clip.get(j).id()));
+                j++;
+            }
+            List<UiComponent> copies = copyTree(tree, 0, 0);
+            UiComponent nr = copies.get(0);
+            nr.setBounds(nr.x() + dx, nr.y() + dy, nr.width(), nr.height());
+            widgets.addAll(copies);
+            out.add(nr.id());
+            i = j;
+        }
+        return out;
     }
-    public void sendToBack(Collection<Integer> ids) {
-        List<UiComponent> sel = take(ids); widgets.addAll(0, sel);
+
+    /** Copies a subtree (root first, DFS order), giving fresh ids and unique names and rewiring parents. */
+    private List<UiComponent> copyTree(List<UiComponent> tree, int rootParent, int rootPage) {
+        java.util.Map<Integer, Integer> idMap = new java.util.HashMap<>();
+        List<UiComponent> out = new ArrayList<>();
+        Set<String> taken = new HashSet<>();
+        for (UiComponent c : tree) {
+            String base = stripDigits(c.name());
+            if (base.isEmpty()) base = c.spec().base;
+            String name = null;
+            for (int k = 1; name == null; k++) {
+                String cand = base + k;
+                if (byName(cand) == null && !taken.contains(cand)) name = cand;
+            }
+            taken.add(name);
+            UiComponent n = c.copy(nextId++, name);
+            idMap.put(Integer.valueOf(c.id()), Integer.valueOf(n.id()));
+            if (out.isEmpty()) n.setParent(rootParent, rootPage);
+            else n.setParent(idMap.get(Integer.valueOf(c.parentId())).intValue(), c.page());
+            out.add(n);
+        }
+        return out;
     }
-    public void raise(Collection<Integer> ids) {
-        for (int i = widgets.size() - 2; i >= 0; i--)
-            if (ids.contains(widgets.get(i).id()) && !ids.contains(widgets.get(i + 1).id())) swap(i, i + 1);
+
+    /** Inserts a copied subtree right after the last descendant of its parent, so the order stays DFS. */
+    private void insertSubtree(List<UiComponent> copies) {
+        int parent = copies.get(0).parentId();
+        int at = widgets.size();
+        if (parent != 0) {
+            UiComponent p = byId(parent);
+            List<UiComponent> st = subtree(p);
+            at = widgets.indexOf(st.get(st.size() - 1)) + 1;
+        }
+        widgets.addAll(at, copies);
     }
-    public void lower(Collection<Integer> ids) {
-        for (int i = 1; i < widgets.size(); i++)
-            if (ids.contains(widgets.get(i).id()) && !ids.contains(widgets.get(i - 1).id())) swap(i, i - 1);
+
+    // ---- z-order (among siblings; a container always moves with its contents) ----
+    public void bringToFront(Collection<Integer> ids) { reorder(ids, 2); }
+    public void sendToBack(Collection<Integer> ids) { reorder(ids, -2); }
+    public void raise(Collection<Integer> ids) { reorder(ids, 1); }
+    public void lower(Collection<Integer> ids) { reorder(ids, -1); }
+
+    /** how: 2 = to front, -2 = to back, 1 = one step up, -1 = one step down. */
+    private void reorder(Collection<Integer> ids, int how) {
+        Set<Integer> want = new HashSet<>();
+        for (UiComponent r : roots(ids)) want.add(Integer.valueOf(r.id()));
+        if (want.isEmpty()) return;
+        Set<Integer> parents = new HashSet<>();
+        for (Integer id : want) parents.add(Integer.valueOf(byId(id.intValue()).parentId()));
+        java.util.Map<Integer, List<Integer>> kids = new java.util.HashMap<>();
+        for (UiComponent c : widgets) {
+            Integer key = Integer.valueOf(c.parentId());
+            List<Integer> l = kids.get(key);
+            if (l == null) { l = new ArrayList<>(); kids.put(key, l); }
+            l.add(Integer.valueOf(c.id()));
+        }
+        for (Integer par : parents) {
+            List<Integer> l = kids.get(par);
+            if (how == 2 || how == -2) {
+                List<Integer> sel = new ArrayList<>(), rest = new ArrayList<>();
+                for (Integer id : l) (want.contains(id) ? sel : rest).add(id);
+                l.clear();
+                if (how == 2) { l.addAll(rest); l.addAll(sel); } else { l.addAll(sel); l.addAll(rest); }
+            } else if (how == 1) {
+                for (int i = l.size() - 2; i >= 0; i--)
+                    if (want.contains(l.get(i)) && !want.contains(l.get(i + 1))) { Integer a = l.get(i); l.set(i, l.get(i + 1)); l.set(i + 1, a); }
+            } else {
+                for (int i = 1; i < l.size(); i++)
+                    if (want.contains(l.get(i)) && !want.contains(l.get(i - 1))) { Integer a = l.get(i); l.set(i, l.get(i - 1)); l.set(i - 1, a); }
+            }
+        }
+        rebuildOrder(kids);
     }
-    private List<UiComponent> take(Collection<Integer> ids) {
-        List<UiComponent> sel = new ArrayList<>();
-        for (UiComponent c : widgets) if (ids.contains(c.id())) sel.add(c);
-        widgets.removeAll(sel);
-        return sel;
+
+    /** Puts the list in DFS order following the given child order per parent (form = 0). */
+    private void rebuildOrder(java.util.Map<Integer, List<Integer>> kids) {
+        List<UiComponent> out = new ArrayList<>();
+        dfs(Integer.valueOf(0), kids, out);
+        widgets.clear();
+        widgets.addAll(out);
+    }
+    private void dfs(Integer parent, java.util.Map<Integer, List<Integer>> kids, List<UiComponent> out) {
+        List<Integer> l = kids.get(parent);
+        if (l == null) return;
+        for (Integer id : l) {
+            UiComponent c = byIdIn(id.intValue());
+            if (c == null) continue;
+            out.add(c);
+            dfs(id, kids, out);
+        }
+    }
+    private UiComponent byIdIn(int id) {
+        for (UiComponent c : widgets) if (c.id() == id) return c;
+        return null;
+    }
+    /** Restores DFS order (children right after their container), keeping the relative order of siblings. */
+    void normalize() {
+        java.util.Map<Integer, List<Integer>> kids = new java.util.HashMap<>();
+        for (UiComponent c : widgets) {
+            Integer key = Integer.valueOf(c.parentId());
+            List<Integer> l = kids.get(key);
+            if (l == null) { l = new ArrayList<>(); kids.put(key, l); }
+            l.add(Integer.valueOf(c.id()));
+        }
+        rebuildOrder(kids);
+    }
+
+    // ---- hierarchy ----
+
+    public UiComponent parentOf(UiComponent c) { return c.parentId() == 0 ? null : byId(c.parentId()); }
+
+    /** Absolute position inside the form. */
+    public int absX(UiComponent c) { int x = 0; for (UiComponent p = c; p != null && p.id() != 0; p = parentOf(p)) x += p.x() + contentX(parentOf(p)); return x; }
+    public int absY(UiComponent c) { int y = 0; for (UiComponent p = c; p != null && p.id() != 0; p = parentOf(p)) y += p.y() + contentY(parentOf(p)); return y; }
+    /** Offset of a container's content area from its own top-left (0 for the form and group boxes). */
+    private static int contentX(UiComponent parent) { return 0; }
+    private static int contentY(UiComponent parent) { return 0; }
+
+    public int depth(UiComponent c) { int d = 0; for (UiComponent p = parentOf(c); p != null; p = parentOf(p)) d++; return d; }
+
+    public boolean isAncestor(UiComponent maybeAncestor, UiComponent c) {
+        for (UiComponent p = parentOf(c); p != null; p = parentOf(p)) if (p == maybeAncestor) return true;
+        return false;
+    }
+
+    /** The widget and everything inside it, in list (DFS) order. */
+    public List<UiComponent> subtree(UiComponent root) {
+        List<UiComponent> out = new ArrayList<>();
+        for (UiComponent c : widgets) if (c == root || isAncestor(root, c)) out.add(c);
+        return out;
+    }
+
+    /** Selected widgets that are not inside another selected widget. */
+    public List<UiComponent> roots(Collection<Integer> ids) {
+        List<UiComponent> out = new ArrayList<>();
+        for (UiComponent c : widgets) {
+            if (!ids.contains(Integer.valueOf(c.id()))) continue;
+            boolean nested = false;
+            for (UiComponent p = parentOf(c); p != null; p = parentOf(p)) if (ids.contains(Integer.valueOf(p.id()))) { nested = true; break; }
+            if (!nested) out.add(c);
+        }
+        return out;
+    }
+
+    private Set<Integer> withDescendants(Collection<Integer> ids) {
+        Set<Integer> out = new HashSet<>();
+        for (UiComponent r : roots(ids)) for (UiComponent c : subtree(r)) out.add(Integer.valueOf(c.id()));
+        return out;
+    }
+
+    /** Number of pages of a TabWidget (at least 1). */
+    public static int pageCount(UiComponent tabs) {
+        int n = 0;
+        for (String s : tabs.get("items").split(",")) if (!s.trim().isEmpty()) n++;
+        return Math.max(1, n);
+    }
+
+    /** Visible on the canvas: every TabWidget above it shows the page that leads to it. */
+    public boolean isVisible(UiComponent c) {
+        UiComponent child = c;
+        for (UiComponent p = parentOf(c); p != null; child = p, p = parentOf(p)) {
+            if (p.type().equals("TabWidget") && Math.min(p.getInt("currentIndex"), pageCount(p) - 1) != child.page()) return false;
+        }
+        return true;
+    }
+
+    /** Makes a hidden widget visible by switching the tabs above it. Returns true if anything changed. */
+    public boolean reveal(UiComponent c) {
+        boolean changed = false;
+        UiComponent child = c;
+        for (UiComponent p = parentOf(c); p != null; child = p, p = parentOf(p)) {
+            if (p.type().equals("TabWidget") && p.getInt("currentIndex") != child.page()) {
+                p.setRaw("currentIndex", String.valueOf(child.page()));
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * Moves a widget into a new parent (0 = form) at the given absolute position, keeping it on screen
+     * where it was dropped. Refuses to put a container into itself or its own contents.
+     */
+    public void reparent(UiComponent c, int newParent, int page, int absX, int absY) {
+        UiComponent p = newParent == 0 ? null : byId(newParent);
+        if (newParent != 0 && (p == null || !p.isContainer())) throw new IllegalArgumentException("not a container");
+        if (p != null && (p == c || isAncestor(c, p))) throw new IllegalArgumentException("cannot put a container inside itself");
+        int px = p == null ? 0 : absX(p) + contentX(p), py = p == null ? 0 : absY(p) + contentY(p);
+        int pg = p != null && p.type().equals("TabWidget") ? Math.max(0, Math.min(page, pageCount(p) - 1)) : 0;
+        boolean moved = c.parentId() != newParent || c.page() != pg;
+        c.setParent(newParent, pg);
+        c.setBounds(absX - px, absY - py, c.width(), c.height());
+        if (moved) {
+            // the widget goes on top of its new siblings
+            List<UiComponent> tree = subtree(c);
+            widgets.removeAll(tree);
+            if (newParent == 0) widgets.addAll(tree);
+            else {
+                List<UiComponent> st = subtree(p);
+                widgets.addAll(widgets.indexOf(st.get(st.size() - 1)) + 1, tree);
+            }
+        }
+    }
+
+    /** Adds a widget inside a container (0 = form) at a position relative to it. */
+    public UiComponent addTo(String type, int parent, int page, int x, int y) {
+        UiComponent c = add(type, x, y);
+        if (parent != 0) {
+            UiComponent p = byId(parent);
+            if (p == null || !p.isContainer()) { widgets.remove(c); throw new IllegalArgumentException("not a container"); }
+            int pg = p.type().equals("TabWidget") ? Math.max(0, Math.min(page, pageCount(p) - 1)) : 0;
+            widgets.remove(c);
+            c.setParent(parent, pg);
+            List<UiComponent> st = subtree(p);
+            widgets.add(widgets.indexOf(st.get(st.size() - 1)) + 1, c);
+        }
+        return c;
+    }
+
+    /** Sets the page of a TabWidget child (moves it to another tab). */
+    public void setPage(UiComponent c, int page) {
+        UiComponent p = parentOf(c);
+        if (p == null || !p.type().equals("TabWidget")) throw new IllegalArgumentException("only widgets inside a TabWidget have a page");
+        c.setParent(p.id(), Math.max(0, Math.min(page, pageCount(p) - 1)));
     }
 
     // ---- layout ----
@@ -143,22 +379,21 @@ public final class UiDocument {
 
     /** Aligns relative to the whole selection (Qt behaviour); needs at least 2 widgets (3 for distribute). */
     public void align(Collection<Integer> ids, Align mode) {
-        List<UiComponent> sel = new ArrayList<>();
-        for (UiComponent c : widgets) if (ids.contains(c.id())) sel.add(c);
+        List<UiComponent> sel = roots(ids);
         if (sel.size() < 2) return;
         int l = Integer.MAX_VALUE, t = Integer.MAX_VALUE, r = Integer.MIN_VALUE, b = Integer.MIN_VALUE;
         for (UiComponent c : sel) {
-            l = Math.min(l, c.x()); t = Math.min(t, c.y());
-            r = Math.max(r, c.x() + c.width()); b = Math.max(b, c.y() + c.height());
+            l = Math.min(l, absX(c)); t = Math.min(t, absY(c));
+            r = Math.max(r, absX(c) + c.width()); b = Math.max(b, absY(c) + c.height());
         }
         UiComponent first = sel.get(0);
         switch (mode) {
-            case LEFT: for (UiComponent c : sel) c.setBounds(l, c.y(), c.width(), c.height()); break;
-            case RIGHT: for (UiComponent c : sel) c.setBounds(r - c.width(), c.y(), c.width(), c.height()); break;
-            case TOP: for (UiComponent c : sel) c.setBounds(c.x(), t, c.width(), c.height()); break;
-            case BOTTOM: for (UiComponent c : sel) c.setBounds(c.x(), b - c.height(), c.width(), c.height()); break;
-            case HCENTER: for (UiComponent c : sel) c.setBounds((l + r - c.width()) / 2, c.y(), c.width(), c.height()); break;
-            case VCENTER: for (UiComponent c : sel) c.setBounds(c.x(), (t + b - c.height()) / 2, c.width(), c.height()); break;
+            case LEFT: for (UiComponent c : sel) setAbs(c, l, absY(c)); break;
+            case RIGHT: for (UiComponent c : sel) setAbs(c, r - c.width(), absY(c)); break;
+            case TOP: for (UiComponent c : sel) setAbs(c, absX(c), t); break;
+            case BOTTOM: for (UiComponent c : sel) setAbs(c, absX(c), b - c.height()); break;
+            case HCENTER: for (UiComponent c : sel) setAbs(c, (l + r - c.width()) / 2, absY(c)); break;
+            case VCENTER: for (UiComponent c : sel) setAbs(c, absX(c), (t + b - c.height()) / 2); break;
             case SAME_WIDTH: for (UiComponent c : sel) c.setBounds(c.x(), c.y(), first.width(), c.height()); break;
             case SAME_HEIGHT: for (UiComponent c : sel) c.setBounds(c.x(), c.y(), c.width(), first.height()); break;
             case DISTRIBUTE_H: distribute(sel, true); break;
@@ -167,18 +402,25 @@ public final class UiDocument {
         }
     }
 
-    private static void distribute(List<UiComponent> sel, boolean horizontal) {
+    /** Places a widget at an absolute form position without changing its parent. */
+    public void setAbs(UiComponent c, int ax, int ay) {
+        UiComponent p = parentOf(c);
+        int px = p == null ? 0 : absX(p) + contentX(p), py = p == null ? 0 : absY(p) + contentY(p);
+        c.setBounds(ax - px, ay - py, c.width(), c.height());
+    }
+
+    private void distribute(List<UiComponent> sel, final boolean horizontal) {
         if (sel.size() < 3) return;
         List<UiComponent> s = new ArrayList<>(sel);
-        s.sort((a, b) -> horizontal ? Integer.compare(a.x(), b.x()) : Integer.compare(a.y(), b.y()));
+        s.sort((a, b) -> horizontal ? Integer.compare(absX(a), absX(b)) : Integer.compare(absY(a), absY(b)));
         UiComponent a = s.get(0), z = s.get(s.size() - 1);
         int total = 0;
         for (UiComponent c : s) total += horizontal ? c.width() : c.height();
-        int span = horizontal ? (z.x() + z.width() - a.x()) : (z.y() + z.height() - a.y());
+        int span = horizontal ? (absX(z) + z.width() - absX(a)) : (absY(z) + z.height() - absY(a));
         int gap = (span - total) / (s.size() - 1);
-        int pos = horizontal ? a.x() : a.y();
+        int pos = horizontal ? absX(a) : absY(a);
         for (UiComponent c : s) {
-            if (horizontal) c.setBounds(pos, c.y(), c.width(), c.height()); else c.setBounds(c.x(), pos, c.width(), c.height());
+            if (horizontal) setAbs(c, pos, absY(c)); else setAbs(c, absX(c), pos);
             pos += (horizontal ? c.width() : c.height()) + gap;
         }
     }
@@ -200,8 +442,11 @@ public final class UiDocument {
         for (UiTypes.Prop p : form.spec().props()) form.setRaw(p.key, other.form.get(p.key));
         widgets.clear();
         nextId = 1;
+        java.util.Map<Integer, Integer> idMap = new java.util.HashMap<>();
         for (UiComponent c : other.widgets) {
             UiComponent n = c.copy(nextId++, c.name());
+            idMap.put(Integer.valueOf(c.id()), Integer.valueOf(n.id()));
+            if (c.parentId() != 0) n.setParent(idMap.get(Integer.valueOf(c.parentId())).intValue(), c.page());
             widgets.add(n);
         }
     }

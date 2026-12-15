@@ -31,6 +31,7 @@
 .dz-root.dz-preview .dz-item > :not(.dz-h){ pointer-events:auto; }
 .dz-item:hover:not(.sel){ outline:1px dashed var(--border-active); outline-offset:1px; }
 .dz-item.sel{ outline:1px solid var(--accent); outline-offset:1px; }
+.dz-item.dz-drop{ outline:2px dashed var(--accent) !important; outline-offset:2px; background:rgba(108,140,255,.08); }
 .dz-item.sel.primary{ outline-width:2px; }
 .dz-item:not(.sel) .dz-h, .dz-root.dz-preview .dz-h{ display:none; }
 

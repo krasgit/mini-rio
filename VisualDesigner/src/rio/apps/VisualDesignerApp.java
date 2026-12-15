@@ -167,6 +167,27 @@ public final class VisualDesignerApp implements App, DomApp {
         }
     }
 
+    /** Topmost visible container whose box contains the absolute point, ignoring the given ids. */
+    private UiComponent containerAt(State s, int x, int y, java.util.Set<Integer> exclude) {
+        UiComponent best = null;
+        for (UiComponent c : s.doc.components()) {
+            if (!c.isContainer() || exclude.contains(Integer.valueOf(c.id())) || !s.doc.isVisible(c)) continue;
+            int ax = s.doc.absX(c), ay = s.doc.absY(c);
+            if (x >= ax && x < ax + c.width() && y >= ay && y < ay + c.height()) best = c; // later in the list = drawn on top
+        }
+        return best;
+    }
+
+    private void addInto(final State s, final String type, final UiComponent parent, final int x, final int y) {
+        guarded(s, new Runnable() {
+            public void run() {
+                UiComponent c = s.doc.addTo(type, parent.id(), parent.getInt("currentIndex"), Math.max(0, x), Math.max(0, y));
+                s.sel = new ArrayList<Integer>();
+                s.sel.add(Integer.valueOf(c.id()));
+            }
+        });
+    }
+
     private void add(final State s, final String type, final int x, final int y) {
         guarded(s, new Runnable() {
             public void run() {
@@ -332,7 +353,29 @@ public final class VisualDesignerApp implements App, DomApp {
                 public void run() {
                     for (int[] b : boxes) {
                         UiComponent c = s.doc.byId(b[0]);
-                        if (c != null && c.id() != 0) s.doc.setGeometry(c, b[1], b[2], b[3], b[4]);
+                        if (c == null || c.id() == 0) continue;
+                        s.doc.setGeometry(c, c.x(), c.y(), b[3], b[4]);
+                        s.doc.setAbs(c, b[1], b[2]);
+                    }
+                }
+            });
+        }
+
+        public void move(final int px, final int py, final List<int[]> boxes) {
+            guarded(s, new Runnable() {
+                public void run() {
+                    java.util.Set<Integer> moving = new java.util.HashSet<Integer>();
+                    for (int[] b : boxes) {
+                        UiComponent c = s.doc.byId(b[0]);
+                        if (c != null && c.id() != 0) for (UiComponent k : s.doc.subtree(c)) moving.add(Integer.valueOf(k.id()));
+                    }
+                    UiComponent target = containerAt(s, px, py, moving);
+                    int parent = target == null ? 0 : target.id();
+                    int page = target == null ? 0 : target.getInt("currentIndex");
+                    for (int[] b : boxes) {
+                        UiComponent c = s.doc.byId(b[0]);
+                        if (c == null || c.id() == 0) continue;
+                        s.doc.reparent(c, parent, page, b[1], b[2]);
                     }
                 }
             });
@@ -340,7 +383,9 @@ public final class VisualDesignerApp implements App, DomApp {
 
         public void drop(String type, int x, int y) {
             if (!UiTypes.exists(type)) { s.msg = "Unknown widget type " + type; return; }
-            add(s, type, x, y);
+            UiComponent target = containerAt(s, x, y, java.util.Collections.<Integer>emptySet());
+            if (target == null) { add(s, type, x, y); return; }
+            addInto(s, type, target, x - s.doc.absX(target), y - s.doc.absY(target));
         }
 
         public void nudge(final int dx, final int dy, final int dw, final int dh) {
@@ -374,6 +419,15 @@ public final class VisualDesignerApp implements App, DomApp {
         }
 
         public void key(String combo) { keyCombo(s, combo); }
+
+        /** Shows another page of a TabWidget while designing. Like Qt Designer this edits currentIndex. */
+        public void tab(final int id, final int index) {
+            final UiComponent c = s.doc.byId(id);
+            if (c == null || !c.type().equals("TabWidget") || index < 0 || index >= UiDocument.pageCount(c)) return;
+            guarded(s, new Runnable() {
+                public void run() { s.doc.setProperty(c, "currentIndex", String.valueOf(index)); }
+            });
+        }
         public void command(String name) { VisualDesignerApp.this.command(s, name); }
     }
 
@@ -383,6 +437,21 @@ public final class VisualDesignerApp implements App, DomApp {
 
     private void setProperty(final State s, final String key, final String value) {
         final List<UiComponent> targets = targets(s);
+        if (key.equals("$parent")) { s.msg = "To change the parent, drag the widget into another container"; return; }
+        if (key.equals("$page")) {
+            final UiComponent c = targets.get(0);
+            int colon = value.indexOf(':');
+            final int page;
+            try { page = Integer.parseInt(colon < 0 ? value.trim() : value.substring(0, colon).trim()); }
+            catch (NumberFormatException e) { s.msg = "page must be a tab number"; return; }
+            guarded(s, new Runnable() {
+                public void run() {
+                    s.doc.setPage(c, page);
+                    s.doc.reveal(c);
+                }
+            });
+            return;
+        }
         guarded(s, new Runnable() {
             public void run() {
                 for (UiComponent c : targets) s.doc.setProperty(c, key, value);
@@ -405,6 +474,17 @@ public final class VisualDesignerApp implements App, DomApp {
                 if (!common) continue;
             }
             out.add(new PropertyGrid.Row(p.key, p.label, p.group, p.kind.name(), primary.get(p.key), p.min, p.max, p.choices));
+        }
+        UiComponent parent = s.doc.parentOf(primary);
+        if (t.size() == 1 && parent != null) {
+            out.add(1, new PropertyGrid.Row("$parent", "parent", "Object", "TEXT", parent.name(), 0, 0, null));
+            if (parent.type().equals("TabWidget")) {
+                List<String> tabs = WidgetFactory.items(parent.get("items"));
+                List<String> choices = new ArrayList<String>();
+                for (int i = 0; i < Math.max(1, tabs.size()); i++) choices.add(i + ": " + (i < tabs.size() ? tabs.get(i) : ""));
+                int pg = Math.min(primary.page(), choices.size() - 1);
+                out.add(2, new PropertyGrid.Row("$page", "page (tab)", "Object", "CHOICE", choices.get(pg), 0, 0, choices));
+            }
         }
         return out;
     }
@@ -636,7 +716,11 @@ public final class VisualDesignerApp implements App, DomApp {
                 s.sel = new ArrayList<Integer>();
                 try {
                     int id = Integer.parseInt(value);
-                    if (id != 0 && s.doc.byId(id) != null) s.sel.add(Integer.valueOf(id));
+                    UiComponent c = s.doc.byId(id);
+                    if (id != 0 && c != null) {
+                        s.sel.add(Integer.valueOf(id));
+                        s.doc.reveal(c); // switching a tab to show it is a view change, not an undo step
+                    }
                 } catch (NumberFormatException e) { /* ignore */ }
             }
         });
@@ -703,13 +787,17 @@ public final class VisualDesignerApp implements App, DomApp {
         // canvas
         List<DesignCanvas.Item> items = new ArrayList<DesignCanvas.Item>();
         for (UiComponent c : s.doc.components()) {
+            if (!s.doc.isVisible(c)) continue; // on another tab of a TabWidget
             String key = c.spec().textKey;
-            items.add(new DesignCanvas.Item(c.id(), c.x(), c.y(), c.width(), c.height(), c.spec().minW, c.spec().minH,
-                    c.name(), c.type(), key != null, key == null ? "" : c.get(key), WidgetFactory.describe(c)));
+            items.add(new DesignCanvas.Item(c.id(), s.doc.absX(c), s.doc.absY(c), c.width(), c.height(), c.spec().minW, c.spec().minH,
+                    c.name(), c.type(), key != null, key == null ? "" : c.get(key), WidgetFactory.describe(c),
+                    c.parentId(), c.isContainer()));
         }
+        List<Integer> visibleSel = new ArrayList<Integer>();
+        for (Integer id : s.sel) if (s.doc.isVisible(s.doc.byId(id.intValue()))) visibleSel.add(id);
         s.canvas.form(form.get("title"), form.width(), form.height(), form.getInt("grid"),
                 form.getBool("showGrid"), form.getBool("snap"))
-                .items(items).selection(s.sel).preview(s.preview);
+                .items(items).selection(visibleSel).preview(s.preview);
         s.canvas.style("display", design ? "block" : "none");
         s.box.style("display", design ? "flex" : "none");
 
@@ -725,7 +813,11 @@ public final class VisualDesignerApp implements App, DomApp {
         List<ActionList.Item> tree = new ArrayList<ActionList.Item>();
         tree.add(ActionList.Item.plain("0", form.name() + "  (Form)"));
         for (UiComponent c : s.doc.components()) {
-            tree.add(new ActionList.Item(String.valueOf(c.id()), c.name() + "  (" + c.type() + ")", c.spec().icon, "", null));
+            StringBuilder ind = new StringBuilder();
+            for (int i = s.doc.depth(c); i > 0; i--) ind.append("\u00a0\u00a0\u00a0");
+            UiComponent par = s.doc.parentOf(c);
+            String where = par != null && par.type().equals("TabWidget") ? "  [tab " + c.page() + "]" : "";
+            tree.add(new ActionList.Item(String.valueOf(c.id()), ind + c.name() + "  (" + c.type() + ")" + where, c.spec().icon, "", null));
         }
         s.inspector.setItems(tree);
         s.inspector.setSelected(sel.isEmpty() ? "0" : String.valueOf(sel.get(sel.size() - 1).id()));
