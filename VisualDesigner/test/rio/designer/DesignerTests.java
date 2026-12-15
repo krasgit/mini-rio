@@ -14,7 +14,7 @@ public class DesignerTests {
     static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
 
     public static void main(String[] a) {
-        model(); schema(); files(); layout(); history(); generator(); app();
+        model(); schema(); newTypes(); files(); layout(); history(); generator(); app();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -59,7 +59,7 @@ public class DesignerTests {
     }
 
     static void schema() {
-        check("11 widget types", UiTypes.all().size() == 11);
+        check("15 widget types", UiTypes.all().size() == 15);
         boolean allOk = true;
         for (UiTypes.Spec s : UiTypes.all()) {
             UiDocument d = new UiDocument();
@@ -71,9 +71,57 @@ public class DesignerTests {
             if (s.textKey != null && s.prop(s.textKey) == null) allOk = false;
         }
         check("every default value passes its own validation", allOk);
-        check("palette groups", UiTypes.groups().containsAll(Arrays.asList("Buttons", "Input Widgets", "Display Widgets")));
+        check("palette groups", UiTypes.groups().containsAll(Arrays.asList("Buttons", "Input Widgets", "Display Widgets", "Item Views")));
         check("form has grid props", UiTypes.form().prop("grid") != null && UiTypes.form().prop("snap") != null);
     }
+
+    static void newTypes() {
+        UiDocument d = new UiDocument();
+        UiComponent img = d.add("Image", 0, 0);
+        check("image starts with a placeholder picture", img.get("src").startsWith("data:image/svg+xml;base64,"));
+        d.setProperty(img, "src", "https://example.com/a.png");
+        check("http(s) image url accepted", img.get("src").equals("https://example.com/a.png"));
+        d.setProperty(img, "src", "data:image/png;base64,iVBORw0KGgo=");
+        check("data:image base64 accepted", img.get("src").startsWith("data:image/png"));
+        for (String bad : new String[]{"javascript:alert(1)", "data:text/html;base64,PGI+", "https://x/a b.png", "https://x/\"onerror=", "file:///etc/passwd", "//evil.com/x.png", "data:image/png;base64,<x>"}) {
+            check("image url rejected: " + bad, throwsIAE(() -> d.setProperty(img, "src", bad)));
+        }
+        UiComponent tab = d.add("Tabs", 0, 40); d.setProperty(tab, "items", "One, Two"); d.setProperty(tab, "currentIndex", "1"); d.setProperty(tab, "onChange", "onTab");
+        UiComponent sb = d.add("StatusBar", 0, 80); d.setProperty(sb, "left", "Ready, Saved"); d.setProperty(sb, "right", "Ln 3");
+        UiComponent tb = d.add("Table", 0, 120); d.setProperty(tb, "columns", "Name,Age"); d.setProperty(tb, "rows", " ann , 31 ; ;bob,42 ");
+        check("table rows parse: cells trimmed, empty rows dropped", WidgetFactory.tableRows(tb.get("rows")).size() == 2 && WidgetFactory.tableRows(tb.get("rows")).get(0).get(0).equals("ann"));
+        String img2 = WidgetFactory.describe(img), tabs = WidgetFactory.describe(tab), st = WidgetFactory.describe(sb), tbl = WidgetFactory.describe(tb);
+        check("image describes as the real rio image widget", img2.startsWith("image ") && img2.contains("src=data%3Aimage%2Fpng"));
+        check("tabs describe as the real rio tabs widget", tabs.startsWith("tabs ") && tabs.contains("active=1") && tabs.contains("One"));
+        check("statusbar describes left and right items", st.startsWith("statusbar ") && st.contains("Ready") && st.contains("Saved") && st.contains(rio.core.Wire.encode("Ln 3")));
+        check("table describes headers and rows", tbl.startsWith("table ") && tbl.contains("headers=Name,Age") && tbl.contains("rows=ann,31;bob,42"));
+        UiDocument back = UiParser.parse(UiSerializer.serialize(d));
+        check("new types round trip through the file format", UiSerializer.serialize(back).equals(UiSerializer.serialize(d)));
+        String src = JavaGenerator.generate(d);
+        check("generator: ImageWidget member and alt", src.contains("public final ImageWidget image1;") && src.contains(".alt(\"Image\")"));
+        check("generator: tabs signal", src.contains("protected void onTab(int index) { }") && src.contains("index -> this.onTab(index)"));
+        check("generator: status bar items", src.contains("statusBar1.addLeft(\"Saved\", \"plain\")") && src.contains("statusBar1.addRight(\"Ln 3\", \"plain\")"));
+        check("generator: table data", src.contains("new Table(0, 0, java.util.Arrays.asList(\"Name\", \"Age\"), java.util.Arrays.<List<String>>asList(java.util.Arrays.asList(\"ann\", \"31\"), java.util.Arrays.asList(\"bob\", \"42\")))"));
+        check("imported back from Java", UiSerializer.serialize(JavaImport.parse(src)).equals(UiSerializer.serialize(d)));
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("gen4");
+            java.nio.file.Files.write(dir.resolve("MainFormBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class D4 { public static void main(String[] a) { MainFormBase f = new MainFormBase() { @Override protected void onTab(int i) { System.out.println(\"tab=\" + i); } };\n"
+                + " f.tabs1.onAction(\"switch\", \"0\"); System.out.println(f.panel.describeAll().split(\"\\n\").length); } }\n";
+            java.nio.file.Files.write(dir.resolve("D4.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("MainFormBase.java").toString(), dir.resolve("D4.java").toString());
+            check("generated code with the new types compiles" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process p = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "D4").redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                check("and runs: tab signal fires, 4 widgets described", p.waitFor() == 0 && out.equals("tab=0\n4\n"), out);
+            }
+        } catch (Exception e) { check("compile new types: " + e, false); }
+    }
+
+    static void check(String name, boolean ok, String detail) { check(name + (ok ? "" : " -> " + detail), ok); }
 
     static UiDocument sample() {
         UiDocument d = new UiDocument();

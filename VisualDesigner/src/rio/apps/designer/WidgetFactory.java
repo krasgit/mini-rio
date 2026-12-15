@@ -8,7 +8,11 @@ import rio.ui.Dropdown;
 import rio.ui.Label;
 import rio.ui.ProgressBar;
 import rio.ui.RadioGroup;
+import rio.ui.ImageWidget;
 import rio.ui.Slider;
+import rio.ui.StatusBar;
+import rio.ui.Table;
+import rio.ui.Tabs;
 import rio.ui.TextBlock;
 import rio.ui.TextField;
 import rio.ui.Widget;
@@ -29,6 +33,18 @@ public final class WidgetFactory {
         for (String s : csv.split(",")) {
             String t = s.trim();
             if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    /** Rows are separated by ';' and cells by ','. Empty rows are dropped; cells are trimmed. */
+    public static List<List<String>> tableRows(String text) {
+        List<List<String>> out = new ArrayList<List<String>>();
+        for (String r : text.split(";")) {
+            if (r.trim().isEmpty()) continue;
+            List<String> cells = new ArrayList<String>();
+            for (String cell : r.split(",", -1)) cells.add(cell.trim());
+            out.add(cells);
         }
         return out;
     }
@@ -78,6 +94,19 @@ public final class WidgetFactory {
             w = new TextBlock(0, 0, Math.max(1, c.width() / 8), Math.max(1, c.height() / 18), c.get("text"));
         } else if (type.equals("Divider")) {
             w = new Divider(0, 0, Math.max(1, c.width() / 8));
+        } else if (type.equals("Image")) {
+            w = new ImageWidget(0, 0, Math.max(1, c.width() / 8), c.get("src")).alt(c.get("alt"));
+        } else if (type.equals("Tabs")) {
+            List<String> it = items(c.get("items"));
+            if (it.isEmpty()) it.add("(empty)");
+            w = new Tabs(0, 0, it, Math.min(c.getInt("currentIndex"), it.size() - 1), null);
+        } else if (type.equals("StatusBar")) {
+            StatusBar sb = new StatusBar();
+            for (String s : items(c.get("left"))) sb.addLeft(s, "plain");
+            for (String s : items(c.get("right"))) sb.addRight(s, "plain");
+            w = sb;
+        } else if (type.equals("Table")) {
+            w = new Table(0, 0, items(c.get("columns")), tableRows(c.get("rows")));
         } else {
             w = new Label(0, 0, c.get("text"));
         }

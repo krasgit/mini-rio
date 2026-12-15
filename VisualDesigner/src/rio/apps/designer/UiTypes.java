@@ -17,7 +17,10 @@ import java.util.regex.Pattern;
 public final class UiTypes {
     private UiTypes() {}
 
-    public enum Kind { TEXT, INT, BOOL, LIST, COLOR, CHOICE, NAME, HANDLER }
+    public enum Kind { TEXT, INT, BOOL, LIST, COLOR, CHOICE, NAME, HANDLER, URL }
+
+    /** Placeholder picture used by a new Image until a real src is set. */
+    public static final String IMAGE_PLACEHOLDER = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNjAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTYwIDEwMCI+PHJlY3Qgd2lkdGg9IjE2MCIgaGVpZ2h0PSIxMDAiIHJ4PSI2IiBmaWxsPSIjMmEyZjNhIi8+PHBhdGggZD0iTTIwIDgwbDM1LTQwIDI1IDI4IDE1LTE2IDQ1IDI4eiIgZmlsbD0iIzRhNTU2OCIvPjxjaXJjbGUgY3g9IjEyMCIgY3k9IjMwIiByPSIxMCIgZmlsbD0iIzZjOGNmZiIvPjwvc3ZnPg==";
 
     public static final class Prop {
         public final String key, label, group, def;
@@ -124,6 +127,19 @@ public final class UiTypes {
         put(new B("TextBlock", "Display Widgets", "¶", "textBlock", 240, 100, 40, 24).object().geometry(true)
             .text("text", "text", "Text block").editable("text").appearance().build());
         put(new B("Divider", "Display Widgets", "―", "line", 200, 8, 8, 2).object().geometry(true).build());
+        put(new B("Image", "Display Widgets", "▣", "image", 160, 100, 16, 16).object().geometry(true)
+            .add("src", "src (http(s) or data:image URL)", "Image", Kind.URL, IMAGE_PLACEHOLDER, 0, 0)
+            .text("alt", "alt text", "Image").build());
+        put(new B("Tabs", "Display Widgets", "⊓", "tabs", 240, 30, 40, 20).object().geometry(true)
+            .add("items", "tabs (comma separated)", "Items", Kind.LIST, "Tab 1,Tab 2,Tab 3", 0, 0)
+            .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).build());
+        put(new B("StatusBar", "Display Widgets", "▁", "statusBar", 400, 24, 60, 16).object().geometry(true)
+            .add("left", "left items (comma separated)", "Items", Kind.LIST, "Ready", 0, 0)
+            .add("right", "right items (comma separated)", "Items", Kind.LIST, "Ln 1, Col 1", 0, 0).build());
+        put(new B("Table", "Item Views", "▦", "table", 280, 120, 60, 40).object().geometry(true)
+            .add("columns", "columns (comma separated)", "Items", Kind.LIST, "Name,Value", 0, 0)
+            .add("rows", "rows (cells by ',', rows by ';')", "Items", Kind.TEXT, "alpha,1;beta,2;gamma,3", 0, 0).build());
 
         FORM = new B("Form", "", "▢", "form", 480, 320, 120, 80).object().geometry(false)
             .text("title", "windowTitle", "Form")
@@ -168,8 +184,11 @@ public final class UiTypes {
         "panel", "handlers", "Handlers", "Adapter", "WIDTH", "HEIGHT", "TITLE",
         "toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait", "clone", "finalize",
         "Panel", "Button", "Label", "TextField", "Checkbox", "Dropdown", "RadioGroup", "Slider", "ProgressBar",
-        "Divider", "TextBlock", "ActionList", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
+        "Divider", "TextBlock", "ActionList", "ImageWidget", "Tabs", "StatusBar", "Table", "List", "Arrays", "ArrayList", "Runnable", "String", "Object",
         "Integer", "Boolean", "Math", "System"));
+
+    private static final Pattern DATA_IMAGE = Pattern.compile(
+        "data:image/(png|jpeg|gif|webp|svg\\+xml);base64,[A-Za-z0-9+/]+=*");
 
     public static boolean isIdent(String s) { return s != null && IDENT.matcher(s).matches() && !KEYWORDS.contains(s); }
 
@@ -208,6 +227,19 @@ public final class UiTypes {
                 return v;
             case LIST:
                 return v.replace("\r", "").replace("\n", " ");
+            case URL: {
+                String u = v.trim();
+                if (u.isEmpty()) return u;
+                if (u.length() > 200000) throw new IllegalArgumentException(p.label + " is too long (max 200000 characters)");
+                for (int i = 0; i < u.length(); i++) {
+                    char ch = u.charAt(i);
+                    if (ch <= ' ' || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '\\' || ch > 126)
+                        throw new IllegalArgumentException(p.label + " must not contain spaces, quotes or angle brackets");
+                }
+                if (u.startsWith("https://") || u.startsWith("http://")) return u;
+                if (DATA_IMAGE.matcher(u).matches()) return u;
+                throw new IllegalArgumentException(p.label + " must be an http(s) URL or data:image/png|jpeg|gif|webp|svg+xml;base64,...");
+            }
             default:
                 return v;
         }

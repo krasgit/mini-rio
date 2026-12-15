@@ -17,6 +17,7 @@ public final class JavaGenerator {
     /** Java field type for a component type. */
     static String fieldType(String type) {
         if (type.equals("ListBox")) return "ActionList";
+        if (type.equals("Image")) return "ImageWidget";
         return type;
     }
 
@@ -28,6 +29,7 @@ public final class JavaGenerator {
         if (type.equals("Dropdown") && key.equals("onChange")) return "int index";
         if (type.equals("Slider") && key.equals("onChange")) return "int value";
         if (type.equals("ListBox") && key.equals("onSelect")) return "String item";
+        if (type.equals("Tabs") && key.equals("onChange")) return "int index";
         return null;
     }
 
@@ -190,6 +192,16 @@ public final class JavaGenerator {
             expr = "new TextBlock(0, 0, " + Math.max(1, c.width() / 8) + ", " + Math.max(1, c.height() / 18) + ", " + quote(c.get("text")) + ")";
         } else if (type.equals("Divider")) {
             expr = "new Divider(0, 0, " + Math.max(1, c.width() / 8) + ")";
+        } else if (type.equals("Image")) {
+            expr = "new ImageWidget(0, 0, " + Math.max(1, c.width() / 8) + ", " + quote(c.get("src")) + ").alt(" + quote(c.get("alt")) + ")";
+        } else if (type.equals("Tabs")) {
+            String h = call(c, "onChange");
+            expr = "new Tabs(0, 0, " + list(c.get("items")) + ", " + c.getInt("currentIndex") + ", "
+                + (h == null ? "null" : "index -> this." + h + "(index)") + ")";
+        } else if (type.equals("StatusBar")) {
+            expr = "new StatusBar()";
+        } else if (type.equals("Table")) {
+            expr = "new Table(0, 0, " + plainList(c.get("columns")) + ", " + rowsExpr(c.get("rows")) + ")";
         } else {
             expr = "new Label(0, 0, " + quote(c.get("text")) + ")";
         }
@@ -199,6 +211,10 @@ public final class JavaGenerator {
         if (type.equals("Button") && !c.get("confirm").isEmpty()) o.append("        ").append(n).append(".confirm(").append(quote(c.get("confirm"))).append(");\n");
         if (type.equals("Button") && !c.get("hotkey").isEmpty()) o.append("        ").append(n).append(".hotkey(").append(quote(c.get("hotkey"))).append(");\n");
         if (type.equals("TextField") && !c.get("text").isEmpty()) o.append("        ").append(n).append(".setValue(").append(quote(c.get("text"))).append(");\n");
+        if (type.equals("StatusBar")) {
+            for (String s : WidgetFactory.items(c.get("left"))) o.append("        ").append(n).append(".addLeft(").append(quote(s)).append(", \"plain\");\n");
+            for (String s : WidgetFactory.items(c.get("right"))) o.append("        ").append(n).append(".addRight(").append(quote(s)).append(", \"plain\");\n");
+        }
         if (type.equals("ListBox")) {
             List<String> items = WidgetFactory.items(c.get("items"));
             o.append("        {\n            List<ActionList.Item> rows = new ArrayList<ActionList.Item>();\n");
@@ -211,6 +227,33 @@ public final class JavaGenerator {
         for (String[] s : WidgetFactory.styles(c)) {
             o.append("        ").append(n).append(".style(").append(quote(s[0])).append(", ").append(quote(s[1])).append(");\n");
         }
+    }
+
+    /** A List literal of the items, possibly empty (unlike list(), which never is). */
+    private static String plainList(String csv) {
+        List<String> it = WidgetFactory.items(csv);
+        StringBuilder sb = new StringBuilder("java.util.Arrays.asList(");
+        for (int i = 0; i < it.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(quote(it.get(i)));
+        }
+        return sb.append(')').toString();
+    }
+
+    private static String rowsExpr(String text) {
+        List<List<String>> rows = WidgetFactory.tableRows(text);
+        StringBuilder sb = new StringBuilder("java.util.Arrays.<List<String>>asList(");
+        for (int r = 0; r < rows.size(); r++) {
+            if (r > 0) sb.append(", ");
+            sb.append("java.util.Arrays.asList(");
+            List<String> cells = rows.get(r);
+            for (int i = 0; i < cells.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(quote(cells.get(i)));
+            }
+            sb.append(')');
+        }
+        return sb.append(')').toString();
     }
 
     private static String list(String csv) {
