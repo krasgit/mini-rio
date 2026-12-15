@@ -11,8 +11,8 @@ mkdir -p out
 # AgentsApp references mini.platform.Sys for GC observability. The JVM build
 # uses the local concrete stub in vendor/corelib/src; native builds use the
 # corelib shipped by the external Kava distribution instead.
-SRCPATH="rio-core/src:rio-ui/src:rio-apps/src:rio-server/src:vendor/corelib/src"
-SOURCES=$(find rio-core/src rio-ui/src rio-apps/src rio-server/src -name "*.java")
+SRCPATH="rio-core/src:rio-ui/src:rio-apps/src:VisualDesigner/src:rio-server/src:vendor/corelib/src"
+SOURCES=$(find rio-core/src rio-ui/src rio-apps/src VisualDesigner/src rio-server/src -name "*.java")
 javac -d out -sourcepath "$SRCPATH" $SOURCES
 
 # gdb helper loaded by the debugger (DebuggerView passes it with gdb's -x).

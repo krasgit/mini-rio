@@ -21,7 +21,7 @@ SCRIPTS="$HERE/scripts"
 PREFIX="${KAVA_HOME:-}"
 MAIN="rio.server.HttpServer"
 EXE_NAME="rio-server"
-SRC_ROOTS="rio-core/src rio-ui/src rio-apps/src rio-server/src"
+SRC_ROOTS="rio-core/src rio-ui/src rio-apps/src VisualDesigner/src rio-server/src"
 
 usage() {
     sed -n '2,14p' "$0"

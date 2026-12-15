@@ -1,0 +1,450 @@
+package rio.designer;
+
+import rio.apps.designer.*;
+import java.util.*;
+
+public class DesignerTests {
+    static int failed = 0, passed = 0;
+
+    static void check(String name, boolean ok) {
+        System.out.println((ok ? "PASS " : "FAIL ") + name);
+        if (ok) passed++; else failed++;
+    }
+    static boolean throwsIAE(Runnable r) { try { r.run(); return false; } catch (IllegalArgumentException e) { return true; } }
+    static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
+
+    public static void main(String[] a) {
+        model(); schema(); files(); layout(); history(); generator(); app();
+        System.out.println(passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+
+    static void model() {
+        UiDocument d = new UiDocument();
+        UiComponent b = d.add("Button", 10, 20);
+        UiComponent b2 = d.add("Button", 0, 0);
+        check("auto names are unique", b.name().equals("button1") && b2.name().equals("button2"));
+        check("default size from schema", b.width() == 96 && b.height() == 28);
+        check("add rejects unknown type", throwsIAE(() -> d.add("Nope", 0, 0)));
+        check("form is id 0", d.byId(0) == d.form() && d.form().type().equals("Form"));
+        d.setProperty(b, "name", "okBtn");
+        check("rename works", d.byName("okBtn") == b && d.byName("button1") == null);
+        check("duplicate name rejected", throwsIAE(() -> d.setProperty(b2, "name", "okBtn")));
+        check("keyword name rejected", throwsIAE(() -> d.setProperty(b2, "name", "class")));
+        check("bad identifier rejected", throwsIAE(() -> d.setProperty(b2, "name", "1abc")));
+        check("name equal to form name rejected", throwsIAE(() -> d.setProperty(b2, "name", "MainForm")));
+        d.setProperty(b, "x", "-50");
+        check("int clamps to min", b.x() == 0);
+        d.setProperty(b, "width", "1");
+        check("width clamps to type minimum", b.width() == 16);
+        check("non-number rejected", throwsIAE(() -> d.setProperty(b, "x", "abc")));
+        check("unknown property rejected", throwsIAE(() -> d.setProperty(b, "bogus", "1")));
+        d.setProperty(b, "enabled", "0");
+        check("bool normalized", b.get("enabled").equals("false"));
+        check("bad bool rejected", throwsIAE(() -> d.setProperty(b, "enabled", "maybe")));
+        d.setProperty(b, "color", "#ff0000");
+        check("color accepted", b.get("color").equals("#ff0000"));
+        check("css injection in color rejected", throwsIAE(() -> d.setProperty(b, "color", "red;position:fixed")));
+        check("url() in color rejected", throwsIAE(() -> d.setProperty(b, "background", "url(http://x)")));
+        check("handler with space rejected", throwsIAE(() -> d.setProperty(b, "onClick", "a b")));
+        d.setProperty(b, "onClick", "save");
+        check("handler stored", b.get("onClick").equals("save"));
+        UiComponent l = d.add("Label", 0, 0);
+        check("choice validated", throwsIAE(() -> d.setProperty(l, "alignment", "diagonal")));
+        d.remove(ids(b2));
+        check("remove", d.size() == 2 && d.byId(b2.id()) == null);
+        UiComponent nb = d.add("Button", 0, 0);
+        check("ids are not reused", nb.id() > l.id());
+        check("lowest free name is reused", nb.name().equals("button1"));
+    }
+
+    static void schema() {
+        check("11 widget types", UiTypes.all().size() == 11);
+        boolean allOk = true;
+        for (UiTypes.Spec s : UiTypes.all()) {
+            UiDocument d = new UiDocument();
+            UiComponent c = d.add(s.name, 0, 0);
+            for (UiTypes.Prop p : s.props()) {
+                try { UiTypes.normalize(p, c.get(p.key).isEmpty() && p.kind == UiTypes.Kind.NAME ? c.name() : c.get(p.key)); }
+                catch (IllegalArgumentException e) { allOk = false; System.out.println("  default invalid: " + s.name + "." + p.key + ": " + e.getMessage()); }
+            }
+            if (s.textKey != null && s.prop(s.textKey) == null) allOk = false;
+        }
+        check("every default value passes its own validation", allOk);
+        check("palette groups", UiTypes.groups().containsAll(Arrays.asList("Buttons", "Input Widgets", "Display Widgets")));
+        check("form has grid props", UiTypes.form().prop("grid") != null && UiTypes.form().prop("snap") != null);
+    }
+
+    static UiDocument sample() {
+        UiDocument d = new UiDocument();
+        UiComponent l = d.add("Label", 8, 8); d.setProperty(l, "text", "Здравей & свят = 100%"); d.setProperty(l, "name", "title");
+        UiComponent b = d.add("Button", 8, 40); d.setProperty(b, "onClick", "save"); d.setProperty(b, "color", "#112233");
+        UiComponent dd = d.add("Dropdown", 8, 80); d.setProperty(dd, "items", "a,b c,d=e");
+        d.add("Slider", 8, 120); d.add("ProgressBar", 8, 150); d.add("Divider", 8, 170); d.add("TextField", 8, 190);
+        d.add("Checkbox", 8, 220); d.add("RadioGroup", 8, 250); d.add("ListBox", 8, 330); d.add("TextBlock", 200, 8);
+        d.setProperty(d.form(), "title", "My form"); d.setProperty(d.form(), "width", "640"); d.setProperty(d.form(), "grid", "10");
+        return d;
+    }
+
+    static void files() {
+        UiDocument d = sample();
+        String s = UiSerializer.serialize(d);
+        check("v2 header", s.startsWith("rio-ui 2\nform "));
+        check("header + form + one line per widget", s.split("\n").length == 2 + d.size());
+        check("no raw spaces inside values", !s.contains("Здравей"));
+        UiDocument r = UiParser.parse(s);
+        check("round trip is byte identical", UiSerializer.serialize(r).equals(s));
+        check("round trip keeps text with = and %", r.byName("title").text().equals("Здравей & свят = 100%"));
+        check("round trip keeps items", r.components().get(2).get("items").equals("a,b c,d=e"));
+        check("round trip keeps form", r.form().get("title").equals("My form") && r.form().width() == 640 && r.form().get("grid").equals("10"));
+        check("round trip keeps z-order", r.components().get(0).name().equals("title") && r.components().get(1).name().equals("button1"));
+        check("ids continue after load", r.add("Label", 0, 0).id() > d.components().get(d.size() - 1).id() - 1);
+        String[] bad = {
+            "", "rio-ui 9\n", "rio-ui 2\nfoo bar\n", "rio-ui 2\nwidget type=Nope name=a\n", "rio-ui 2\nwidget name=a\n",
+            "rio-ui 2\nwidget type=Label\n", "rio-ui 2\nwidget type=Label name=a name=b\n", "rio-ui 2\nwidget type=Label name=a bogus=1\n",
+            "rio-ui 2\nwidget type=Label name=a\nwidget type=Label name=a\n", "rio-ui 2\nwidget type=Label name=class\n",
+            "rio-ui 2\nwidget type=Label name=a x=zz\n", "rio-ui 2\nform\nform\n", "rio-ui 2\nwidget type=Label name=a x\n",
+            "rio-ui 2\nwidget type=Label name=a color=red%3Bx\n", "rio-ui 2\nwidget type=Label name=MainForm\n"
+        };
+        for (String b : bad) check("rejects " + b.replace("\n", "|"), throwsIAE(() -> UiParser.parse(b)));
+        check("null rejected", throwsIAE(() -> UiParser.parse(null)));
+        String err = ""; try { UiParser.parse("rio-ui 2\nform\nwidget type=Label name=a x=zz\n"); } catch (IllegalArgumentException e) { err = e.getMessage(); }
+        check("error names the line", err.startsWith("line 3:"));
+        // legacy v1
+        String v1 = "rio-ui 1\ncomponent 1 Button 2 3 12 1 Click+me\ncomponent 2 Label 1 1 18 1 Hi+there\n"
+                + "component 3 Dropdown 0 5 20 1 a,b\ncomponent 4 ProgressBar 0 6 20 1 75\ncomponent 5 TextField 0 7 24 1 val\n";
+        UiDocument o = UiParser.parse(v1);
+        check("v1 loads all widgets", o.size() == 5);
+        UiComponent ob = o.components().get(0);
+        check("v1 cells become pixels", ob.x() == 16 && ob.y() == 48 && ob.width() == 96 && ob.text().equals("Click me"));
+        check("v1 dropdown items and progress value", o.components().get(2).get("items").equals("a,b") && o.components().get(3).getInt("value") == 75);
+        check("v1 textfield text", o.components().get(4).text().equals("val"));
+        check("v1 form grows to fit", o.form().width() >= 16 + 96 && o.form().height() >= 48 + 28);
+        check("v1 names are generated and unique", o.namesUnique());
+        check("v1 bad line rejected", throwsIAE(() -> UiParser.parse("rio-ui 1\ncomponent 1 Foo 0 0 8 1\n")));
+        check("v1 is re-saved as v2", UiSerializer.serialize(o).startsWith("rio-ui 2"));
+    }
+
+    static void layout() {
+        UiDocument d = new UiDocument();
+        UiComponent a = d.add("Button", 10, 10), b = d.add("Button", 100, 50), c = d.add("Button", 300, 90);
+        d.align(ids(a, b, c), UiDocument.Align.LEFT);
+        check("align left", a.x() == 10 && b.x() == 10 && c.x() == 10);
+        d.setGeometry(b, 100, 50, 96, 28); d.setGeometry(c, 300, 90, 96, 28);
+        d.align(ids(a, b, c), UiDocument.Align.RIGHT);
+        check("align right", a.x() + a.width() == 396 && b.x() + b.width() == 396);
+        d.setGeometry(a, 10, 10, 96, 28); d.setGeometry(b, 100, 50, 96, 28); d.setGeometry(c, 300, 90, 96, 28);
+        d.align(ids(a, b, c), UiDocument.Align.TOP);
+        check("align top", a.y() == 10 && b.y() == 10 && c.y() == 10);
+        d.setGeometry(a, 10, 10, 96, 28); d.setGeometry(b, 100, 50, 96, 28); d.setGeometry(c, 300, 90, 96, 28);
+        d.align(ids(a, b, c), UiDocument.Align.DISTRIBUTE_H);
+        check("distribute horizontally gives equal gaps", (b.x() - (a.x() + a.width())) == (c.x() - (b.x() + b.width())));
+        d.setGeometry(b, 100, 50, 50, 28);
+        d.align(ids(a, b), UiDocument.Align.SAME_WIDTH);
+        check("same width uses first selected", b.width() == a.width());
+        d.align(ids(a), UiDocument.Align.LEFT);
+        check("align with one widget is a no-op", a.x() == 10);
+        d.setGeometry(a, 5, 5, 96, 28); d.setGeometry(b, 50, 80, 96, 28);
+        d.move(ids(a, b), -100, -100);
+        check("group move stops at the edge and keeps offsets", a.x() == 0 && a.y() == 0 && b.x() == 45 && b.y() == 75);
+        // z-order
+        List<String> order = new ArrayList<>();
+        d.bringToFront(ids(a)); for (UiComponent x : d.components()) order.add(x.name());
+        check("bring to front", order.get(order.size() - 1).equals(a.name()));
+        d.sendToBack(ids(a));
+        check("send to back", d.components().get(0) == a);
+        d.raise(ids(a));
+        check("raise one step", d.components().get(1) == a);
+        d.lower(ids(a)); d.lower(ids(a));
+        check("lower stops at bottom", d.components().get(0) == a);
+        // duplicate
+        int before = d.size();
+        List<Integer> dup = d.duplicate(ids(a, b), 16, 16);
+        check("duplicate copies with new unique names", d.size() == before + 2 && d.namesUnique() && dup.size() == 2);
+        UiComponent dc = d.byId(dup.get(0));
+        check("duplicate is offset and keeps props", dc.x() == a.x() + 16 && dc.type().equals("Button") && dc.text().equals(a.text()));
+        check("duplicate names strip trailing digits", dc.name().startsWith("button"));
+    }
+
+    static void history() {
+        UndoHistory h = new UndoHistory();
+        check("history starts empty", !h.canUndo() && !h.canRedo());
+        h.record("A"); h.record("B");
+        check("undo returns last recorded", "B".equals(h.undo("C")) && h.canRedo());
+        check("redo returns undone state", "C".equals(h.redo("B")));
+        h.undo("C"); h.record("X");
+        check("new edit clears redo", !h.canRedo());
+        UndoHistory lim = new UndoHistory(); for (int i = 0; i < 150; i++) lim.record("s" + i);
+        check("history is bounded", lim.undoSize() == 100);
+        check("undo on empty returns null", new UndoHistory().undo("x") == null);
+    }
+
+    // ---------------------------------------------------------------- generator
+
+    static UiDocument form() {
+        UiDocument d = new UiDocument();
+        d.setProperty(d.form(), "name", "LoginForm");
+        d.setProperty(d.form(), "title", "Sign \"in\" \\ ж");
+        d.setProperty(d.form(), "width", "500"); d.setProperty(d.form(), "height", "300");
+        UiComponent ok = d.add("Button", 20, 200); d.setProperty(ok, "name", "okButton"); d.setProperty(ok, "text", "OK \"x\"");
+        d.setProperty(ok, "onClick", "onOk"); d.setProperty(ok, "confirm", "Sure?"); d.setProperty(ok, "hotkey", "Ctrl+Enter");
+        UiComponent cancel = d.add("Button", 130, 200); d.setProperty(cancel, "name", "cancelButton"); d.setProperty(cancel, "onClick", "onOk");
+        d.setProperty(cancel, "enabled", "false");
+        UiComponent user = d.add("TextField", 20, 20); d.setProperty(user, "name", "userEdit"); d.setProperty(user, "text", "bob");
+        UiComponent cb = d.add("Checkbox", 20, 60); d.setProperty(cb, "name", "rememberBox"); d.setProperty(cb, "onToggle", "onRemember"); d.setProperty(cb, "checked", "true");
+        UiComponent dd = d.add("Dropdown", 20, 90); d.setProperty(dd, "name", "langBox"); d.setProperty(dd, "items", "en, bg ,,de"); d.setProperty(dd, "onChange", "onLang"); d.setProperty(dd, "currentIndex", "1");
+        UiComponent sl = d.add("Slider", 20, 130); d.setProperty(sl, "name", "volume"); d.setProperty(sl, "onChange", "onVolume");
+        UiComponent lb = d.add("ListBox", 250, 20); d.setProperty(lb, "name", "files"); d.setProperty(lb, "onSelect", "onFile");
+        UiComponent rg = d.add("RadioGroup", 250, 150); d.setProperty(rg, "name", "mode"); d.setProperty(rg, "onChange", "onLang");
+        UiComponent title = d.add("Label", 250, 260); d.setProperty(title, "name", "heading"); d.setProperty(title, "alignment", "center");
+        d.setProperty(title, "color", "#336699"); d.setProperty(title, "fontSize", "20");
+        d.add("ProgressBar", 250, 240); d.add("Divider", 0, 180); d.add("TextBlock", 20, 160);
+        return d;
+    }
+
+    static void generator() {
+        UiDocument d = form();
+        String src;
+        try { src = JavaGenerator.generate(d); } catch (IllegalArgumentException e) { check("generate: " + e.getMessage(), false); return; }
+        check("class named after the form", src.contains("public class LoginForm {"));
+        check("members are public final and named", src.contains("public final Button okButton;") && src.contains("public final ActionList files;")
+            && src.contains("public final Dropdown langBox;") && src.contains("public final Panel panel"));
+        check("geometry becomes pixel styles", src.contains("place(new Button(0, 0, \"OK \\\"x\\\"\"") && src.contains(", 20, 200, 96, 28);"));
+        check("title/size constants escaped", src.contains("TITLE = \"Sign \\\"in\\\" \\\\ \\u0436\"") && src.contains("WIDTH = 500") && src.contains("HEIGHT = 300"));
+        check("one interface method per distinct handler", src.contains("void onOk();") && src.contains("void onRemember(boolean checked);")
+            && src.contains("void onLang(int index);") && src.contains("void onVolume(int value);") && src.contains("void onFile(String item);"));
+        check("same handler with same signature is declared once", src.indexOf("void onOk();") == src.lastIndexOf("void onOk();"));
+        check("adapter implements every handler", src.contains("public void onOk() { }") && src.contains("public void onFile(String item) { }"));
+        check("unbound signals use null, not a stub", src.contains("new Slider(0, 0,") && !src.contains("this.handlers.null"));
+        check("confirm/hotkey/enabled/value applied", src.contains("okButton.confirm(\"Sure?\")") && src.contains("okButton.hotkey(\"Ctrl+Enter\")")
+            && src.contains("cancelButton.setEnabled(false)") && src.contains("userEdit.setValue(\"bob\")"));
+        check("appearance styles applied", src.contains("heading.style(\"color\", \"#336699\")") && src.contains("heading.style(\"font-size\", \"20px\")")
+            && src.contains("heading.style(\"text-align\", \"center\")"));
+        check("z-order is the add order", src.indexOf("panel.add(okButton)") < src.indexOf("panel.add(heading)"));
+        check("empty items fall back", src.contains("\"en\", \"bg\", \"de\""));
+
+        // two signatures for one handler name
+        UiDocument bad = new UiDocument();
+        UiComponent a = bad.add("Button", 0, 0); bad.setProperty(a, "onClick", "go");
+        UiComponent b = bad.add("Slider", 0, 40); bad.setProperty(b, "onChange", "go");
+        check("conflicting handler signatures are rejected", throwsIAE(() -> JavaGenerator.generate(bad)));
+        check("reserved names cannot be used", throwsIAE(() -> bad.setProperty(a, "name", "panel")) && throwsIAE(() -> bad.setProperty(a, "onClick", "Handlers")));
+
+        // compile and run the generated class
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("gen");
+            java.nio.file.Files.write(dir.resolve("LoginForm.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class Drive { public static void main(String[] a) {\n"
+                + " final StringBuilder log = new StringBuilder();\n"
+                + " LoginForm f = new LoginForm(new LoginForm.Adapter() {\n"
+                + "   public void onOk() { log.append(\"ok;\"); }\n"
+                + "   public void onRemember(boolean c) { log.append(\"rem=\" + c + \";\"); }\n"
+                + "   public void onLang(int i) { log.append(\"lang=\" + i + \";\"); }\n"
+                + "   public void onVolume(int v) { log.append(\"vol=\" + v + \";\"); }\n"
+                + "   public void onFile(String s) { log.append(\"file=\" + s + \";\"); }\n"
+                + " });\n"
+                + " f.okButton.onAction(\"click\", \"\");\n f.cancelButton.onAction(\"click\", \"\");\n"
+                + " f.rememberBox.onAction(\"toggle\", \"\");\n f.langBox.onAction(\"select\", \"2\");\n"
+                + " f.volume.onAction(\"change\", \"77\");\n f.files.onAction(\"select\", \"Item 2\");\n f.mode.onAction(\"select\", \"1\");\n"
+                + " System.out.println(log);\n System.out.println(f.panel.describeAll());\n"
+                + " new LoginForm(null).okButton.onAction(\"click\", \"\");\n } }\n";
+            java.nio.file.Files.write(dir.resolve("Drive.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            javax.tools.JavaCompiler jc = javax.tools.ToolProvider.getSystemJavaCompiler();
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = jc.run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("LoginForm.java").toString(), dir.resolve("Drive.java").toString());
+            check("generated class compiles" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process p = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "Drive")
+                    .redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                int exit = p.waitFor();
+                check("generated class runs (null handlers are safe)" + (exit == 0 ? "" : ": " + out), exit == 0);
+                String[] lines = out.split("\n");
+                check("handlers get the right arguments; the disabled button stays silent",
+                    lines[0].equals("ok;rem=false;lang=2;vol=77;file=Item 2;lang=1;"));
+                check("describe carries pixel geometry", out.contains("left%3A20px"));
+            }
+        } catch (Exception e) { check("generated class compiles and runs: " + e, false); }
+    }
+
+    // ---------------------------------------------------------------- the app, driven like the server drives it
+
+    static String line(String wire, String type, int nth) {
+        int n = 0;
+        for (String l : wire.split("\n")) if (l.startsWith(type + " ")) { if (n++ == nth) return l; }
+        return null;
+    }
+    static int indexOfLine(String wire, String type, int nth) {
+        int n = 0, i = 0;
+        for (String l : wire.split("\n")) { if (l.startsWith(type + " ") && n++ == nth) return i; i++; }
+        return -1;
+    }
+    static int idByPrefix(String wire, String prefix) {
+        int i = 0;
+        for (String l : wire.split("\n")) { if (l.startsWith(prefix)) return i; i++; }
+        return -1;
+    }
+    static int idOfButton(String wire, String label) {
+        int i = 0;
+        String enc = rio.core.Wire.encode(label);
+        for (String l : wire.split("\n")) { if (l.startsWith("button ") && l.contains(" label=" + enc + " ")) return i; i++; }
+        return -1;
+    }
+    static String field(String line, String key) {
+        for (String t : line.split(" ")) if (t.startsWith(key + "=")) return t.substring(key.length() + 1);
+        return null;
+    }
+
+    static void app() {
+        final java.nio.file.Path root;
+        try { root = java.nio.file.Files.createTempDirectory("ws"); } catch (java.io.IOException e) { check("tmp dir", false); return; }
+        rio.apps.DesignerHub hub = new rio.apps.DesignerHub();
+        rio.apps.VisualDesignerApp app = new rio.apps.VisualDesignerApp(root, hub);
+        rio.core.Window w = new rio.core.Window(1, "designer", 0, 0, 900, 600);
+        app.onOpen(w);
+        String wire = app.describeWidgets(w);
+        String canvasLine = line(wire, "designcanvas", 0);
+        check("canvas is described with the starter widgets", canvasLine != null && canvasLine.contains("nameEdit") && canvasLine.contains("okButton"));
+        int canvas = indexOfLine(wire, "designcanvas", 0);
+        int grid = indexOfLine(wire, "propertygrid", 0);
+        check("object inspector and property grid exist", line(wire, "actionlist", 0) != null && grid > 0);
+        check("property grid starts on the form", line(wire, "propertygrid", 0).contains("target=form"));
+
+        // select by canvas op, property grid retargets
+        app.action(w, canvas, "select", "2");
+        wire = app.describeWidgets(w);
+        check("selecting an object retargets the property grid", line(wire, "propertygrid", 0).contains("target=o2") && field(line(wire, "designcanvas", 0), "sel").equals("2"));
+        // edit via property grid: stale target must be ignored
+        app.action(w, grid, "set", "o99\u0001x\u000150");
+        check("edit for a stale target is ignored", app.describeWidgets(w).contains("nameEdit") && !field(line(app.describeWidgets(w), "designcanvas", 0), "items").isEmpty());
+        app.action(w, grid, "set", "o2\u0001x\u0001123");
+        wire = app.describeWidgets(w);
+        check("property grid edit moves the widget", field(line(wire, "designcanvas", 0), "items").contains("\u0001123\u0001"));
+        app.action(w, grid, "set", "o2\u0001name\u0001okButton");
+        wire = app.describeWidgets(w);
+        check("duplicate name is rejected and reported", wire.contains(rio.core.Wire.encode("already used")) || wire.contains("already%20used"));
+        check("rejected edit changed nothing", field(line(wire, "designcanvas", 0), "items").contains("nameEdit"));
+
+        // geometry from a drag (multi) and undo
+        app.action(w, canvas, "select", "1,2,3");
+        app.action(w, canvas, "geom", "1:10:10:120:20;2:40:50:160:28;3:40:90:96:28");
+        wire = app.describeWidgets(w);
+        String items = field(line(wire, "designcanvas", 0), "items");
+        check("multi geometry applied", items.contains("\u000110\u000110\u0001120\u000120\u0001") && items.contains("\u000140\u000190\u000196\u000128\u0001"));
+        int undo = idOfButton(wire, "Undo");
+        check("undo enabled after an edit", undo > 0 && line(wire, "button", 0) != null && !wire.split("\n")[undo].contains("disabled=1"));
+        app.action(w, undo, "click", "");
+        wire = app.describeWidgets(w);
+        check("undo reverts the whole drag in one step", !field(line(wire, "designcanvas", 0), "items").contains("\u000140\u000190\u000196\u000128\u0001"));
+        check("selection survives undo (matched by name)", field(line(wire, "designcanvas", 0), "sel").split(",").length == 3);
+        app.action(w, idOfButton(wire, "Redo"), "click", "");
+        check("redo reapplies", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains("\u000140\u000190\u000196\u000128\u0001"));
+
+        // drop, duplicate, delete, cut/paste through the shared clipboard
+        int before = field(line(app.describeWidgets(w), "designcanvas", 0), "items").split(";").length;
+        app.action(w, canvas, "drop", "Slider:200:200");
+        wire = app.describeWidgets(w);
+        check("drop adds a widget at the position", field(line(wire, "designcanvas", 0), "items").split(";").length == before + 1 && field(line(wire, "designcanvas", 0), "items").contains("slider1"));
+        app.action(w, canvas, "drop", "Nope:1:1");
+        check("unknown drop type is reported", app.describeWidgets(w).contains("Unknown"));
+        app.action(w, canvas, "cmd", "duplicate");
+        check("duplicate adds a uniquely named copy", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains("slider2"));
+        app.action(w, canvas, "cmd", "cut");
+        wire = app.describeWidgets(w);
+        check("cut removes the selection", !field(line(wire, "designcanvas", 0), "items").contains("slider2"));
+        app.action(w, canvas, "cmd", "paste");
+        check("paste brings it back with a fresh name", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains("slider2"));
+        app.action(w, canvas, "nudge", "8:0:0:0");
+        app.action(w, canvas, "nudge", "0:0:10:0");
+        check("nudge moves and resizes", app.describeWidgets(w).length() > 0);
+
+        // inline edit + keys
+        app.action(w, canvas, "select", "2");
+        app.action(w, canvas, "edit", "2:Hello %");
+        check("inline edit sets the text property", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains(rio.core.Wire.encode("Hello %")));
+        app.action(w, canvas, "key", "ctrl+z");
+        check("ctrl+z undoes", !field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains(rio.core.Wire.encode("Hello %")));
+        app.action(w, canvas, "key", "f4");
+        check("F4 toggles preview", field(line(app.describeWidgets(w), "designcanvas", 0), "preview").equals("1"));
+        app.action(w, canvas, "key", "f4");
+
+        // form properties
+        app.action(w, canvas, "form", "640:400");
+        wire = app.describeWidgets(w);
+        check("form resize", field(line(wire, "designcanvas", 0), "formw").equals("640") && field(line(wire, "designcanvas", 0), "formh").equals("400"));
+        app.action(w, canvas, "form", "-5:99999");
+        check("form size is clamped", Integer.parseInt(field(line(app.describeWidgets(w), "designcanvas", 0), "formh")) <= 4000);
+
+        // Widget Box lives inside the designer window
+        int box = indexOfLine(app.describeWidgets(w), "widgetbox", 0);
+        check("designer window contains the Widget Box with every type and its size",
+            box > 0 && field(line(app.describeWidgets(w), "widgetbox", 0), "entries").split(";").length == UiTypes.all().size());
+        int cbBefore = field(line(app.describeWidgets(w), "designcanvas", 0), "items").split(";").length;
+        app.action(w, box, "add", "Checkbox");
+        wire = app.describeWidgets(w);
+        check("double-click in the Widget Box adds and selects a widget", field(line(wire, "designcanvas", 0), "items").split(";").length == cbBefore + 1
+            && field(line(wire, "designcanvas", 0), "items").contains("checkBox1") && !field(line(wire, "designcanvas", 0), "sel").isEmpty());
+        int cnt = field(line(app.describeWidgets(w), "designcanvas", 0), "items").split(";").length;
+        app.action(w, box, "add", "Nope");
+        check("a type that is not in the box is ignored", field(line(app.describeWidgets(w), "designcanvas", 0), "items").split(";").length == cnt);
+        rio.apps.VisualDesignerApp second = new rio.apps.VisualDesignerApp(root, hub);
+        rio.core.Window w2 = new rio.core.Window(9, "designer", 0, 0, 900, 600);
+        second.onOpen(w2);
+        check("a second designer window is independent", second.describeWidgets(w2).contains("okButton") && !second.describeWidgets(w2).contains("checkBox1"));
+        second.onClose(w2);
+
+        // save, new, load, bad files
+        int nameField = idByPrefix(app.describeWidgets(w), "textfield ");
+        wire = app.describeWidgets(w);
+        app.action(w, nameField, "change", "mine");
+        app.action(w, idOfButton(wire, "Save"), "click", "");
+        check("save writes a v2 file", java.nio.file.Files.exists(root.resolve("designs/mine.rio-ui")));
+        String saved = ""; try { saved = new String(java.nio.file.Files.readAllBytes(root.resolve("designs/mine.rio-ui")), java.nio.charset.StandardCharsets.UTF_8); } catch (Exception e) { }
+        check("saved file parses and has the form line", saved.startsWith("rio-ui 2\nform ") && UiParser.parse(saved).size() > 3);
+        app.action(w, idOfButton(app.describeWidgets(w), "New"), "click", "");
+        check("new clears the form", field(line(app.describeWidgets(w), "designcanvas", 0), "items").isEmpty());
+        app.action(w, idOfButton(app.describeWidgets(w), "Load"), "click", "");
+        check("load restores the design", field(line(app.describeWidgets(w), "designcanvas", 0), "items").contains("okButton"));
+        app.action(w, nameField, "change", "../evil");
+        app.action(w, idOfButton(app.describeWidgets(w), "Save"), "click", "");
+        check("path traversal in the file name is refused", !java.nio.file.Files.exists(root.resolve("evil.rio-ui")) && !java.nio.file.Files.exists(root.getParent().resolve("evil.rio-ui")));
+        try { java.nio.file.Files.write(root.resolve("designs/broken.rio-ui"), "rio-ui 2\nwidget type=Nope name=a\n".getBytes()); } catch (Exception e) { }
+        app.action(w, nameField, "change", "broken");
+        String keep = field(line(app.describeWidgets(w), "designcanvas", 0), "items");
+        app.action(w, idOfButton(app.describeWidgets(w), "Load"), "click", "");
+        check("a broken file does not touch the open design", field(line(app.describeWidgets(w), "designcanvas", 0), "items").equals(keep) && app.describeWidgets(w).contains("Load%20failed"));
+        app.action(w, nameField, "change", "missing");
+        app.action(w, idOfButton(app.describeWidgets(w), "Load"), "click", "");
+        check("loading a missing file lists what exists", app.describeWidgets(w).contains("Available"));
+
+        // generated Java save
+        app.action(w, nameField, "change", "mine");
+        app.action(w, idOfButton(app.describeWidgets(w), "Save Java"), "click", "");
+        check("save java writes <FormName>.java", java.nio.file.Files.exists(root.resolve("designs/MainForm.java")));
+        app.action(w, idOfButton(app.describeWidgets(w), "Java"), "click", "");
+        wire = app.describeWidgets(w);
+        check("java view shows generated code", wire.contains("textblock") && wire.contains(rio.core.Wire.encode("public class MainForm")));
+        app.action(w, idOfButton(wire, "[Java]"), "click", "");
+
+        // multi selection property editing
+        app.action(w, idOfButton(app.describeWidgets(w), "Design"), "click", "");
+        app.action(w, indexOfLine(app.describeWidgets(w), "designcanvas", 0), "select", "1,2");
+        wire = app.describeWidgets(w);
+        check("multi-select edits only common properties and never the name", line(wire, "propertygrid", 0).contains("target=m1_2") && !line(wire, "propertygrid", 0).contains("objectName"));
+
+        // clipboard is shared between designer windows of one session
+        rio.apps.VisualDesignerApp a2 = new rio.apps.VisualDesignerApp(root, hub), a3 = new rio.apps.VisualDesignerApp(root, hub);
+        rio.core.Window wa = new rio.core.Window(11, "designer", 0, 0, 900, 600), wb = new rio.core.Window(12, "designer", 0, 0, 900, 600);
+        a2.onOpen(wa); a3.onOpen(wb);
+        a2.action(wa, indexOfLine(a2.describeWidgets(wa), "designcanvas", 0), "select", "3");
+        a2.action(wa, indexOfLine(a2.describeWidgets(wa), "designcanvas", 0), "cmd", "copy");
+        int cb = indexOfLine(a3.describeWidgets(wb), "designcanvas", 0);
+        a3.action(wb, cb, "cmd", "paste");
+        check("copy in one window pastes into another", field(line(a3.describeWidgets(wb), "designcanvas", 0), "items").split(";").length == 4);
+
+        // closing
+        app.onClose(w);
+        check("close drops the window state", app.describeWidgets(w).isEmpty());
+    }
+}

@@ -11,6 +11,7 @@ public class Button extends AbstractWidget {
     private final Runnable onClick;
     private String confirmMessage = "";
     private String hotkey = "";
+    private String tip = "";
     private boolean enabled = true;
 
     public Button(int row, int col, String label, Runnable onClick) {
@@ -36,6 +37,12 @@ public class Button extends AbstractWidget {
     }
 
     public String hotkey() { return hotkey; }
+
+    /** Tooltip text shown by the browser on hover. */
+    public Button tip(String text) {
+        this.tip = text == null ? "" : text;
+        return this;
+    }
 
     public Button setLabel(String text) {
         this.label = text == null ? "" : text;
@@ -74,6 +81,7 @@ public class Button extends AbstractWidget {
                 + " confirm=" + Wire.encode(confirmMessage)
                 + " hotkey=" + Wire.encode(hotkey)
                 + " disabled=" + (enabled ? "0" : "1")
+                + (tip.isEmpty() ? "" : " tip=" + Wire.encode(tip))
                 + " style=" + encodeStyles();
     }
 

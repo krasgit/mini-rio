@@ -1260,6 +1260,14 @@
   }
 
   function createWidgetEl(type, w, wid) {
+    // Plugin hook: a script loaded after rio.js can register window.RioPlugins[type] = {create, apply}
+    // to render a widget type without touching this file (used by the visual designer).
+    const plugin = window.RioPlugins && window.RioPlugins[type];
+    if (plugin) {
+      const pel = plugin.create(w, wid);
+      pel.style.position = "absolute";
+      return pel;
+    }
     let el;
     if (type === "button") {
       el = document.createElement("button");
@@ -3537,13 +3545,16 @@
   }
 
   function applyWidgetState(el, type, wkv, w, wid) {
+    const plugin = window.RioPlugins && window.RioPlugins[type];
+    if (plugin) { plugin.apply(el, wkv, w, wid); return; }
     if (type === "button") {
       el.textContent = decodeURIComponent(wkv.label || "");
       el._confirmMsg = wkv.confirm ? decodeURIComponent(wkv.confirm) : "";
       el._hotkey = wkv.hotkey ? decodeURIComponent(wkv.hotkey) : "";
       const disabled = wkv.disabled === "1";
       el.disabled = disabled;
-      if (el._hotkey) el.title = "Shortcut: " + el._hotkey;
+      if (wkv.tip) el.title = decodeURIComponent(wkv.tip);
+      else if (el._hotkey) el.title = "Shortcut: " + el._hotkey;
       else if (!el.title) el.title = "";
     } else if (type === "checkbox") {
       const cb = el.querySelector("input");
@@ -5070,6 +5081,7 @@
     { app: "search", icon: "🔍", label: "Search" },
     { app: "chat", icon: "💬", label: "Chat" },
     { app: "widgets", icon: "🧩", label: "Widgets" },
+    { app: "designer", icon: "🎨", label: "Designer" },
     { app: "playground", icon: "▶️", label: "Playground" },
     { app: "agents", icon: "📊", label: "Agents" },
     { app: "newproject", icon: "✨", label: "New Project" },
@@ -5079,9 +5091,13 @@
   function launchApp(appName, i) {
     if (typeof i !== "number" || i < 0) i = 0;
     const isIde = appName === "ide";
-    const big = isIde || appName === "newproject" || appName === "debug" || appName === "playground" || appName === "agents";
-    const w = isIde ? 1100 : big ? 560 : 380, h = isIde ? 720 : big ? 440 : 280;
-    send("OPEN app=" + appName + " x=" + (40 + (i % 5) * 24) + " y=" + (30 + (i % 5) * 24) + " w=" + w + " h=" + h);
+    const isDesigner = appName === "designer";
+    const big = isIde || isDesigner || appName === "newproject" || appName === "debug" || appName === "playground" || appName === "agents";
+    let w = isIde ? 1100 : isDesigner ? 1100 : big ? 560 : 380;
+    let h = isIde ? 720 : isDesigner ? 700 : big ? 440 : 280;
+    let x = 40 + (i % 5) * 24, y = 30 + (i % 5) * 24;
+    if (isDesigner) { x = 40; y = 40; w = 1180; }
+    send("OPEN app=" + appName + " x=" + x + " y=" + y + " w=" + w + " h=" + h);
   }
 
   const DESKTOP_POS_KEY = "rio-desktop-icon-positions-v1";
@@ -5854,4 +5870,6 @@
       fireHotkey(e);
     }
   });
+  // Small stable surface for plugins (see window.RioPlugins above).
+  window.RioCore = { createWidgetEl, applyWidgetState, applyInlineStyle, parseKv, send };
 })();

@@ -34,6 +34,8 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
     private final Namespace ns = new Namespace();
     private final WindowManager wm = new WindowManager(ns);
     private volatile Path workspaceRoot;
+    /** Clipboard shared by the Designer windows of this session. */
+    private final DesignerHub designerHub = new DesignerHub();
     private final String clientId;
     private final Map<Long, App> appOf = new HashMap<>();
     private OutputStream out;
@@ -390,6 +392,7 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
                 return ga;
             }
             case "widgets": return new WidgetDemo();
+            case "designer": return new VisualDesignerApp(workspaceRoot, designerHub);
             case "playground": {
                 PlaygroundApp pg = new PlaygroundApp(ensureToolchain(), workspaceRoot, playgroundHost());
                 pg.setToastSink(this);
