@@ -33,8 +33,14 @@ public class ZedEditor implements App, DomApp {
     private final Map<Long, CodeEditorWidget> editors = new HashMap<>();
     private final Map<Long, WorkspaceOps> ops = new HashMap<>();
     private ToastSink toastSink;
+    private EditorView.DefinitionResolver definitionResolver;
 
     public void setToastSink(ToastSink sink) { this.toastSink = sink; }
+
+    /** Resolve Ctrl+Click / F12 identifiers the same way the IDE workbench does. */
+    public void setDefinitionResolver(EditorView.DefinitionResolver resolver) {
+        this.definitionResolver = resolver;
+    }
 
     public ZedEditor(Collab collab, Collab.ChangeListener listener, long sessionId, String color) {
         this.collab = collab;
@@ -91,6 +97,28 @@ public class ZedEditor implements App, DomApp {
             if (p.startsWith(root + "/")) p = p.substring(root.length());
         }
         return p.startsWith("/") ? p : "/" + p;
+    }
+
+    /** Open a declaration (absolute disk path or VFS path) and jump to its line. */
+    private void reveal(CodeEditorWidget editor, String path, int line) {
+        if (editor == null || path == null || path.isEmpty()) return;
+        String vfs = toVfsPath(path);
+        Vfs.Node n = resolve(vfs);
+        if (n == null && collab.root != null) {
+            // A file found by ClassSource but not yet in the in-memory VFS.
+            java.nio.file.Path disk = java.nio.file.Path.of(path);
+            java.nio.file.Path root = collab.root.toAbsolutePath();
+            if (java.nio.file.Files.isRegularFile(disk)) {
+                java.nio.file.Path rel = disk.toAbsolutePath().normalize();
+                if (rel.startsWith(root)) rel = root.relativize(rel);
+                String relPath = rel.toString().replace('\\', '/');
+                n = collab.vfs.addFileFromDisk(relPath, disk);
+                vfs = "/" + relPath;
+            }
+        }
+        if (n == null || n.dir) return;
+        editor.openFile(vfs, n.name);
+        if (line > 0) editor.jumpToLine(line);
     }
 
     /** Register a "debug the current file" listener for this window's editor. */
@@ -201,6 +229,13 @@ public class ZedEditor implements App, DomApp {
         editor.onOpenRequest(path -> {
             Vfs.Node n = resolve(path);
             if (n != null && !n.dir) editor.openFile(path, n.name);
+        });
+        editor.onRevealRequest((path, line) -> reveal(editor, path, line));
+        editor.onDefinitionRequest((word, path, line, col) -> {
+            EditorView.DefinitionResolver r = definitionResolver;
+            if (r == null || path == null || path.isEmpty()) return;
+            ClassSource.Decl decl = r.resolve(word, path, port.getContent(path));
+            if (decl != null) reveal(editor, decl.path.toString(), decl.line);
         });
 
         final WorkspaceOps fs = new WorkspaceOps(collab, new WorkspaceOps.Reporter() {

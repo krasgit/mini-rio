@@ -195,6 +195,12 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
     private ZedEditor newZed() {
         ZedEditor z = new ZedEditor(Collab.INSTANCE, this, sessionId, color);
         z.setToastSink(this);
+        z.setDefinitionResolver((word, path, text) -> {
+            DebuggerApp.Toolchain tc = ensureToolchain();
+            ClassSource cs = new ClassSource(workspaceRoot,
+                    tc == null ? null : tc.corelib, tc == null ? null : tc.kavaRoot);
+            return cs.resolve(word, path, text);
+        });
         return z;
     }
 
@@ -724,16 +730,32 @@ public class RioSession implements WindowManager.WMListener, Collab.ChangeListen
     private Path findRepoRoot() {
         Path dir = workspaceRoot.toAbsolutePath();
         for (int i = 0; i < 8 && dir != null; i++) {
-            boolean hasJar = java.nio.file.Files.exists(dir.resolve("target/compiler/mini-compiler.jar"))
-                    || java.nio.file.Files.exists(dir.resolve("target/mini-compiler-2.0.0.jar"))
-                    || java.nio.file.Files.exists(dir.resolve("dist/bin/mini-compiler-all.jar"))
-                    || java.nio.file.Files.exists(dir.resolve("bin/mini-compiler-all.jar"));
-            boolean hasCorelib = java.nio.file.Files.isDirectory(dir.resolve("corelib"))
-                    || java.nio.file.Files.isDirectory(dir.resolve("corelib/src"));
-            if (hasJar && hasCorelib) return dir;
+            if (isToolchainRoot(dir)) return dir;
             dir = dir.getParent();
         }
+        // Monorepo layout: the workspace may contain the compiler or its dist as a child.
+        Path[] candidates = new Path[] {
+                workspaceRoot.resolve("mini-compiler/dist"),
+                workspaceRoot.resolve("mini-compiler"),
+                workspaceRoot.resolve("dist"),
+                workspaceRoot.resolve("../mini-compiler/dist"),
+                workspaceRoot.resolve("../mini-compiler")
+        };
+        for (Path c : candidates) {
+            if (c != null && isToolchainRoot(c)) return c.toAbsolutePath().normalize();
+        }
         return null;
+    }
+
+    private static boolean isToolchainRoot(Path dir) {
+        if (dir == null) return false;
+        boolean hasJar = java.nio.file.Files.exists(dir.resolve("target/compiler/mini-compiler.jar"))
+                || java.nio.file.Files.exists(dir.resolve("target/mini-compiler-2.0.0.jar"))
+                || java.nio.file.Files.exists(dir.resolve("dist/bin/mini-compiler-all.jar"))
+                || java.nio.file.Files.exists(dir.resolve("bin/mini-compiler-all.jar"));
+        boolean hasCorelib = java.nio.file.Files.isDirectory(dir.resolve("corelib"))
+                || java.nio.file.Files.isDirectory(dir.resolve("corelib/src"));
+        return hasJar && hasCorelib;
     }
 
     private static String collectDeps(Path repoDir) {

@@ -287,6 +287,20 @@ public class EditorView implements View {
         if (isExternal(path)) { openExternal(path, line); return; }
         String vfsPath = toVfsPath(path);
         Vfs.Node n = resolve(vfsPath);
+        if (n == null && collab.root != null) {
+            // A declaration found on disk but not yet registered in the Vfs.
+            try {
+                Path disk = Path.of(path);
+                Path root = collab.root.toAbsolutePath();
+                if (Files.isRegularFile(disk)) {
+                    Path rel = disk.toAbsolutePath().normalize();
+                    if (rel.startsWith(root)) rel = root.relativize(rel);
+                    String relPath = rel.toString().replace('\\', '/');
+                    n = collab.vfs.addFileFromDisk(relPath, disk);
+                    vfsPath = "/" + relPath;
+                }
+            } catch (RuntimeException ignored) { }
+        }
         if (n != null && !n.dir) {
             editor.openFile(vfsPath, n.name);
             if (line > 0) editor.jumpToLine(line);

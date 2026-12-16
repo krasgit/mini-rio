@@ -43,6 +43,11 @@ public final class ClassSource {
             "(?m)^\\s*package\\s+([\\w.$]+)\\s*;");
     private static final Pattern CLASS_DECL = Pattern.compile(
             "(?m)\\b(?:class|interface|enum|record)\\s+([A-Za-z_$][\\w$]*)\\b");
+    // A method declaration: modifiers, a return type, then name(...). Deliberately
+    // does not match call sites such as "new Repo().save()" or "Console.println(x)".
+    private static final String METHOD_PREFIX =
+            "(?m)^[ \\t]*(?:(?:public|private|protected|static|final|abstract|synchronized|native|strictfp|default)\\s+)*"
+            + "(?:<[^>\\n]+>\\s*)?(?:[\\w$.\\[\\]<>?,]+\\s+)+";
 
     private final Path workspaceRoot;
     private final List<Path> roots = new ArrayList<>();
@@ -78,11 +83,11 @@ public final class ClassSource {
         String w = clean(word);
         if (w.isEmpty()) return null;
 
-        // A name declared in the current file wins: F12 on an inner class should
-        // not jump to another file that happens to share the simple name.
+        // A name declared in the current file wins: F12 on an inner class or on
+        // a method should not jump to another file that shares the simple name.
         if (currentPath != null && !currentPath.isEmpty() && currentText != null
-                && declares(currentText, simpleOf(w))) {
-            Decl here = declInPath(currentPath, simpleOf(w));
+                && declaresAny(currentText, simpleOf(w))) {
+            Decl here = declInPath(currentPath, simpleOf(w), currentText);
             if (here != null) return here;
         }
 
@@ -181,13 +186,21 @@ public final class ClassSource {
     }
 
     private Decl declInPath(String path, String simple) {
+        return declInPath(path, simple, null);
+    }
+
+    private Decl declInPath(String path, String simple, String text) {
         try {
             Path p = path.startsWith(EditorView.EXTERNAL_PREFIX)
                     ? Path.of(path.substring(EditorView.EXTERNAL_PREFIX.length()))
-                    : (workspaceRoot == null ? Path.of(path) : workspaceRoot.resolve(
-                            path.startsWith("/") ? path.substring(1) : path));
+                    : Path.of(path);
+            if (!Files.isRegularFile(p) && workspaceRoot != null) {
+                // Normal case: the editor passes a VFS path like /project/src/Main.java.
+                p = workspaceRoot.resolve(path.startsWith("/") ? path.substring(1) : path);
+            }
             if (!Files.isRegularFile(p)) return null;
-            int line = declarationLine(p, simple);
+            int line = text == null ? -1 : declarationLine(text, simple);
+            if (line <= 0) line = declarationLine(p, simple);
             return line > 0 ? new Decl(p.toAbsolutePath().normalize(), line) : null;
         } catch (RuntimeException e) {
             return null;
@@ -196,20 +209,40 @@ public final class ClassSource {
 
     private static int declarationLine(Path file, String simple) {
         try {
-            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-            Pattern exact = Pattern.compile("\\b(?:class|interface|enum|record)\\s+"
-                    + Pattern.quote(simple) + "\\b");
-            for (int i = 0; i < lines.size(); i++) {
-                if (exact.matcher(lines.get(i)).find()) return i + 1;
-            }
+            return declarationLine(Files.readString(file, StandardCharsets.UTF_8), simple);
         } catch (IOException ignored) { }
         return -1;
+    }
+
+    /** 1-based line of a class, method or constructor declaration named {@code simple}. */
+    private static int declarationLine(String text, String simple) {
+        if (text == null || text.isEmpty() || simple.isEmpty()) return -1;
+        Matcher classDecl = Pattern.compile("\\b(?:class|interface|enum|record)\\s+"
+                + Pattern.quote(simple) + "\\b").matcher(text);
+        if (classDecl.find()) return lineAt(text, classDecl.start());
+        Matcher method = Pattern.compile(METHOD_PREFIX + Pattern.quote(simple) + "\\s*\\(").matcher(text);
+        if (method.find()) return lineAt(text, method.start());
+        Matcher ctor = Pattern.compile("(?m)^[ \\t]*" + Pattern.quote(simple) + "\\s*\\(").matcher(text);
+        if (ctor.find()) return lineAt(text, ctor.start());
+        return -1;
+    }
+
+    private static int lineAt(String text, int offset) {
+        int line = 1;
+        for (int i = 0; i < offset; i++) if (text.charAt(i) == '\n') line++;
+        return line;
     }
 
     private static boolean declares(String text, String simple) {
         Matcher m = CLASS_DECL.matcher(text);
         while (m.find()) if (simple.equals(m.group(1))) return true;
         return false;
+    }
+
+    private static boolean declaresAny(String text, String simple) {
+        if (declares(text, simple)) return true;
+        if (Pattern.compile(METHOD_PREFIX + Pattern.quote(simple) + "\\s*\\(").matcher(text).find()) return true;
+        return Pattern.compile("(?m)^[ \\t]*" + Pattern.quote(simple) + "\\s*\\(").matcher(text).find();
     }
 
     private static String match(Pattern p, String text) {

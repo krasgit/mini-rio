@@ -2951,10 +2951,22 @@
         const lineText = sourceLines()[spos.line - 1] || "";
         const word = wordAt(lineText, spos.col);
         if (!lspReady || !el._lspUri) { sendDefinition(word, spos); return; }
+        // mini-lsp may be unavailable for the file (or slow to answer). Always
+        // fall back to the server-side ClassSource resolver so Ctrl+Click/F12
+        // never silently does nothing.
+        let done = false;
+        const fallback = setTimeout(() => {
+          if (done) return;
+          done = true;
+          sendDefinition(word, spos);
+        }, 700);
         lspRequest("textDocument/definition", {
           textDocument: { uri: el._lspUri },
           position: { line: spos.line - 1, character: spos.col },
         }, (result) => {
+          if (done) return;
+          done = true;
+          clearTimeout(fallback);
           const loc = pickLocation(result);
           if (!loc || !lspReveal(loc.uri, loc.range)) sendDefinition(word, spos);
         });

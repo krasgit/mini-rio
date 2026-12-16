@@ -14,6 +14,16 @@ WS_LOG="${4:-${RIO_WS_LOG:-rio-ws.log}}"
 # Load mini-compiler dist env (MINI_HOME) if not already configured.
 if [ -z "${MINI_HOME:-}" ] && [ -z "${RIO_KAVA_JAR:-}" ] && [ -z "${RIO_KAVA_HOME:-}" ] && [ -z "${KAVA_HOME:-}" ]; then
   ENV_FILE="${RIO_KAVA_ENV:-}"
+  if [ -z "$ENV_FILE" ]; then
+    for c in \
+      "$PWD/../mini-compiler/dist/env" \
+      "$PWD/mini-compiler/dist/env" \
+      "$PWD/../dist/env" \
+      "$PWD/dist/env"
+    do
+      if [ -f "$c" ]; then ENV_FILE="$c"; break; fi
+    done
+  fi
   if [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
     # shellcheck disable=SC1090
     . "$ENV_FILE"
