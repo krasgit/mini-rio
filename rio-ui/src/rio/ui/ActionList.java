@@ -109,12 +109,13 @@ public class ActionList extends AbstractWidget {
             }
             if (i < items.size() - 1) sb.append(';');
         }
-        sb.append(" style=").append(encodeStyles());
+        sb.append(" style=").append(encodeStyles()).append(encodeEvents());
         return sb.toString();
     }
 
     @Override
     public void onAction(String op, String value) {
+        fireAction(op, value);
         if ("select".equals(op)) {
             selected = value;
             if (selectListener != null) selectListener.accept(value);

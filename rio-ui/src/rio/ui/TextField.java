@@ -60,11 +60,12 @@ public class TextField extends AbstractWidget {
     public String describe(int id) {
         return "textfield id=" + id + " row=" + row + " col=" + col + " w=" + w
                 + " value=" + Wire.encode(value.toString())
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     @Override
     public void onAction(String op, String value) {
+        fireAction(op, value);
         if ("change".equals(op)) setValue(value);
     }
 }

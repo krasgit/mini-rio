@@ -33,10 +33,16 @@ public final class JavaGenerator {
         if (type.equals("Dropdown") && key.equals("onChange")) return "int index";
         if (type.equals("Slider") && key.equals("onChange")) return "int value";
         if (type.equals("ListBox") && key.equals("onSelect")) return "String item";
+        if (type.equals("ListBox") && key.equals("onItemAction")) return "String item, String act";
         if (type.equals("Tabs") && key.equals("onChange")) return "int index";
         if (type.equals("TabWidget") && key.equals("onChange")) return "int index";
+        if (type.equals("TextField") && key.equals("onChange")) return "String text";
+        if (type.equals("StatusBar") && key.equals("onAction")) return "String action";
         if (type.equals("ActivityBar") && key.equals("onSelect")) return "String value";
         if (type.equals("Terminal") && key.equals("onCommand")) return "String command";
+        if (key.equals("onKeyDown")) return "String key";
+        if (key.equals("onPress") || key.equals("onRelease") || key.equals("onFocus")
+                || key.equals("onDoubleClick") || key.equals("onContextMenu")) return "";
         return null;
     }
 
@@ -359,6 +365,7 @@ public final class JavaGenerator {
             // tab strip on top, one Box per page below it; updatePages() shows the current page
             String outer = name + "Box";
             o.append("        ").append(name).append(" = new TabWidget(0, 0, ").append(list(c.get("items"))).append(", ").append(c.getInt("currentIndex")).append(", null);\n");
+            extra(o, c);
             String hh = call(c, "onChange");
             o.append("        ").append(name).append(".onSwitch(index -> { updatePages();").append(hh == null ? "" : " this." + hh + "(index);").append(" });\n");
             o.append("        ").append(name).append(".style(\"height\", \"").append(UiLayout.TAB_BAR).append("px\");\n");
@@ -462,6 +469,27 @@ public final class JavaGenerator {
         return h;
     }
 
+    /** Extra DOM events that every widget can handle through AbstractWidget.on(...). */
+    private static void extra(StringBuilder o, UiComponent c) {
+        String n = c.name();
+        wire(o, n, c, "onPress", "press", false);
+        wire(o, n, c, "onRelease", "release", false);
+        wire(o, n, c, "onFocus", "focus", false);
+        wire(o, n, c, "onKeyDown", "keydown", true);
+        if (c.type().equals("Button")) {
+            wire(o, n, c, "onDoubleClick", "dblclick", false);
+            wire(o, n, c, "onContextMenu", "contextmenu", false);
+        }
+    }
+
+    private static void wire(StringBuilder o, String n, UiComponent c, String key, String op, boolean withKey) {
+        String h = call(c, key);
+        if (h == null) return;
+        o.append("        ").append(n).append(".on(").append(quote(op)).append(", ")
+         .append(withKey ? "key" : "ignored").append(" -> this.").append(h)
+         .append(withKey ? "(key)" : "()").append(");\n");
+    }
+
     /**
      * The runtime is one flat Panel, so a TabWidget's pages are emulated: every widget below a TabWidget
      * is shown only while the tabs on its path point at its page. Called once and on every tab switch.
@@ -561,6 +589,11 @@ public final class JavaGenerator {
     /** Settings applied after construction: state, items and appearance. */
     static void after(StringBuilder o, UiComponent c) {
         String type = c.type(), n = c.name();
+        extra(o, c);
+        if (type.equals("TextField")) {
+            String h = call(c, "onChange");
+            if (h != null) o.append("        ").append(n).append(".on(\"change\", text -> this.").append(h).append("(text));\n");
+        }
         if (type.equals("Button") && !c.getBool("enabled")) o.append("        ").append(n).append(".setEnabled(false);\n");
         if (type.equals("Button") && !c.get("confirm").isEmpty()) o.append("        ").append(n).append(".confirm(").append(quote(c.get("confirm"))).append(");\n");
         if (type.equals("Button") && !c.get("hotkey").isEmpty()) o.append("        ").append(n).append(".hotkey(").append(quote(c.get("hotkey"))).append(");\n");
@@ -568,6 +601,8 @@ public final class JavaGenerator {
         if (type.equals("StatusBar")) {
             for (String s : WidgetFactory.items(c.get("left"))) o.append("        ").append(n).append(".addLeft(").append(quote(s)).append(", \"plain\");\n");
             for (String s : WidgetFactory.items(c.get("right"))) o.append("        ").append(n).append(".addRight(").append(quote(s)).append(", \"plain\");\n");
+            String h = call(c, "onAction");
+            if (h != null) o.append("        ").append(n).append(".on(\"action\", action -> this.").append(h).append("(action));\n");
         }
         if (type.equals("ActivityBar")) {
             for (rio.ui.ActivityBar.Item it : WidgetFactory.activityItems(c.get("items"))) {
@@ -592,6 +627,8 @@ public final class JavaGenerator {
             o.append("            ").append(n).append(".setItems(rows);\n");
             String h = call(c, "onSelect");
             if (h != null) o.append("            ").append(n).append(".onSelect(item -> this.").append(h).append("(item));\n");
+            String ha = call(c, "onItemAction");
+            if (ha != null) o.append("            ").append(n).append(".onItemAction((item, act) -> this.").append(ha).append("(item, act));\n");
             o.append("        }\n");
         }
         for (String[] s : WidgetFactory.styles(c)) {

@@ -44,11 +44,12 @@ public class Checkbox extends AbstractWidget {
     public String describe(int id) {
         return "checkbox id=" + id + " row=" + row + " col=" + col + " w=" + width()
                 + " label=" + Wire.encode(label) + " checked=" + (checked ? 1 : 0)
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     @Override
     public void onAction(String op, String value) {
+        fireAction(op, value);
         if ("toggle".equals(op)) {
             checked = !checked;
             if (onChange != null) onChange.accept(checked);

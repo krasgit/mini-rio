@@ -19,6 +19,8 @@ public class Button extends AbstractWidget {
         this.col = col;
         this.label = label == null ? "" : label;
         this.onClick = onClick;
+        // Keep the legacy constructor but make click an ordinary action listener, like every other event.
+        if (onClick != null) on("click", ignored -> { if (enabled) onClick.run(); });
     }
 
     /** If set, the client shows a confirm dialog before sending the click -- declarative, no custom JS needed. */
@@ -70,7 +72,7 @@ public class Button extends AbstractWidget {
     @Override
     public boolean click(int r, int c) {
         if (r != row || c < col || c >= col + width()) return false;
-        if (enabled && onClick != null) onClick.run();
+        onAction("click", "");
         return true;
     }
 
@@ -82,11 +84,11 @@ public class Button extends AbstractWidget {
                 + " hotkey=" + Wire.encode(hotkey)
                 + " disabled=" + (enabled ? "0" : "1")
                 + (tip.isEmpty() ? "" : " tip=" + Wire.encode(tip))
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     @Override
     public void onAction(String op, String value) {
-        if ("click".equals(op) && enabled && onClick != null) onClick.run();
+        fireAction(op, value);
     }
 }

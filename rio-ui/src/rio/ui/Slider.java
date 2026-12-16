@@ -58,11 +58,12 @@ public class Slider extends AbstractWidget {
         return "slider id=" + id + " row=" + row + " col=" + col + " w=" + w
                 + " min=" + min + " max=" + max + " value=" + value
                 + " label=" + Wire.encode(label == null ? "" : label)
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     @Override
     public void onAction(String op, String value2) {
+        fireAction(op, value2);
         if ("change".equals(op)) {
             try {
                 value = clamp(Integer.parseInt(value2));

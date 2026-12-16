@@ -56,11 +56,12 @@ public class Dropdown extends AbstractWidget {
             if (i < options.size() - 1) sb.append(',');
         }
         return sb.toString()
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     @Override
     public void onAction(String op, String value) {
+        fireAction(op, value);
         if ("select".equals(op)) {
             try {
                 int idx = Integer.parseInt(value);

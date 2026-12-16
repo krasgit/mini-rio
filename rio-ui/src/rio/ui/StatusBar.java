@@ -96,7 +96,7 @@ public class StatusBar extends AbstractWidget {
         return "statusbar id=" + id
                 + " left=" + encodeItems(left)
                 + " right=" + encodeItems(right)
-                + " style=" + encodeStyles();
+                + " style=" + encodeStyles() + encodeEvents();
     }
 
     private String encodeItems(List<Item> items) {
@@ -113,6 +113,7 @@ public class StatusBar extends AbstractWidget {
 
     @Override
     public void onAction(String op, String value) {
+        fireAction(op, value);
         if ("action".equals(op) && actionListener != null) actionListener.accept(value);
     }
 }

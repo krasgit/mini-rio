@@ -1206,6 +1206,7 @@
       }
       if (!el) {
         el = createWidgetEl(type, w, wid);
+        bindDeclaredEvents(el, w, wid, wkv);
         el._rwType = type;
         w.domWidgets.set(wid, el);
       }
@@ -1260,6 +1261,26 @@
 
     // Wire styles arrive every refresh, so restore the user's panel sizes last.
     applyLayout(w);
+  }
+
+  // The server sends "events=press%2Ckeydown" only for ops an app actually handles.
+  // Binding only those keeps ordinary clicks from generating unused ACTION messages.
+  function bindDeclaredEvents(el, w, wid, wkv) {
+    const ops = new Set(decodeURIComponent(wkv.events || "").split(",").filter(Boolean));
+    if (!ops.size) return;
+    const sendOp = (op, value) => {
+      send("ACTION id=" + w.id + " widget=" + wid + " op=" + op
+        + (value === undefined ? "" : " value=" + encodeURIComponent(value)));
+    };
+    if (ops.has("press")) el.addEventListener("mousedown", () => sendOp("press"));
+    if (ops.has("release")) el.addEventListener("mouseup", () => sendOp("release"));
+    if (ops.has("focus")) el.addEventListener("focus", () => sendOp("focus"));
+    if (ops.has("keydown")) el.addEventListener("keydown", (e) => sendOp("keydown", e.key));
+    if (ops.has("dblclick")) el.addEventListener("dblclick", () => sendOp("dblclick"));
+    if (ops.has("contextmenu")) {
+      el.addEventListener("contextmenu", (e) => { e.preventDefault(); sendOp("contextmenu"); });
+    }
+    if (ops.has("focus") || ops.has("keydown")) el.tabIndex = 0;
   }
 
   function createWidgetEl(type, w, wid) {

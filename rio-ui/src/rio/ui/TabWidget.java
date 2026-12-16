@@ -55,12 +55,12 @@ public class TabWidget extends AbstractWidget {
             if (i > 0) sb.append(',');
             sb.append(Wire.encode(labels.get(i)));
         }
-        return sb.append(" style=").append(encodeStyles()).toString();
+        return sb.append(" style=").append(encodeStyles()).append(encodeEvents()).toString();
     }
 
     @Override
     public void onAction(String op, String value) {
-        if (!"switch".equals(op)) return;
+        if (!"switch".equals(op)) { fireAction(op, value); return; }
         try {
             int i = Integer.parseInt(value);
             if (i < 0 || i >= labels.size()) return;

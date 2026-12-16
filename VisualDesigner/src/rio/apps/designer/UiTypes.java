@@ -126,30 +126,54 @@ public final class UiTypes {
             .add("enabled", "enabled", "State", Kind.BOOL, "true", 0, 0)
             .add("confirm", "confirm message", "Behavior", Kind.TEXT, "", 0, 0)
             .add("hotkey", "hotkey", "Behavior", Kind.TEXT, "", 0, 0)
-            .add("onClick", "onClick handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
+            .add("onClick", "onClick handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onDoubleClick", "onDoubleClick handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onContextMenu", "onContextMenu handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("Checkbox", "Buttons", "☑", "checkBox", 140, 22, 16, 12).object().geometry(true)
             .text("text", "text", "Check box").editable("text")
             .add("checked", "checked", "State", Kind.BOOL, "false", 0, 0)
-            .add("onToggle", "onToggle handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
+            .add("onToggle", "onToggle handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("RadioGroup", "Buttons", "◉", "radioGroup", 140, 66, 16, 16).object().geometry(true)
             .add("items", "items (comma separated)", "Items", Kind.LIST, "Option 1,Option 2,Option 3", 0, 0)
             .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
-            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("TextField", "Input Widgets", "I", "textField", 160, 28, 16, 12).object().geometry(true)
-            .text("text", "text", "").editable("text").appearance().build());
+            .text("text", "text", "").editable("text")
+            .add("onChange", "onChange handler (text)", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("Dropdown", "Input Widgets", "▾", "comboBox", 160, 28, 24, 12).object().geometry(true)
             .add("items", "items (comma separated)", "Items", Kind.LIST, "Item 1,Item 2,Item 3", 0, 0)
             .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
-            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("Slider", "Input Widgets", "⇔", "slider", 200, 24, 40, 12).object().geometry(true)
             .text("text", "label", "").editable("text")
             .add("minimum", "minimum", "Range", Kind.INT, "0", -100000, 100000)
             .add("maximum", "maximum", "Range", Kind.INT, "100", -100000, 100000)
             .add("value", "value", "State", Kind.INT, "50", -100000, 100000)
-            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).build());
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).build());
         put(new B("ListBox", "Input Widgets", "☰", "listBox", 160, 120, 40, 40).object().geometry(true)
             .add("items", "items (comma separated)", "Items", Kind.LIST, "Item 1,Item 2,Item 3", 0, 0)
-            .add("onSelect", "onSelect handler", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
+            .add("onSelect", "onSelect handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onItemAction", "onItemAction handler (item, action)", "Signals", Kind.HANDLER, "", 0, 0).appearance().build());
         put(new B("Label", "Display Widgets", "T", "label", 120, 20, 8, 8).object().geometry(true)
             .text("text", "text", "Label").editable("text")
             .add("alignment", "alignment", "Text", Kind.CHOICE, "left", 0, 0, "left", "center", "right")
@@ -165,10 +189,15 @@ public final class UiTypes {
         put(new B("Tabs", "Display Widgets", "⊓", "tabs", 240, 30, 40, 20).object().geometry(true)
             .add("items", "tabs (comma separated)", "Items", Kind.LIST, "Tab 1,Tab 2,Tab 3", 0, 0)
             .add("currentIndex", "currentIndex", "State", Kind.INT, "0", 0, 999)
-            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0).build());
+            .add("onChange", "onChange handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onPress", "onPress handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onRelease", "onRelease handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onFocus", "onFocus handler", "Signals", Kind.HANDLER, "", 0, 0)
+            .add("onKeyDown", "onKeyDown handler", "Signals", Kind.HANDLER, "", 0, 0).build());
         put(new B("StatusBar", "Display Widgets", "▁", "statusBar", 400, 24, 60, 16).object().geometry(true)
             .add("left", "left items (comma separated)", "Items", Kind.LIST, "Ready", 0, 0)
-            .add("right", "right items (comma separated)", "Items", Kind.LIST, "Ln 1, Col 1", 0, 0).build());
+            .add("right", "right items (comma separated)", "Items", Kind.LIST, "Ln 1, Col 1", 0, 0)
+            .add("onAction", "onAction handler (action)", "Signals", Kind.HANDLER, "", 0, 0).build());
         put(new B("Table", "Item Views", "▦", "table", 280, 120, 60, 40).object().geometry(true)
             .add("columns", "columns (comma separated)", "Items", Kind.LIST, "Name,Value", 0, 0)
             .add("rows", "rows (cells by ',', rows by ';')", "Items", Kind.TEXT, "alpha,1;beta,2;gamma,3", 0, 0).build());

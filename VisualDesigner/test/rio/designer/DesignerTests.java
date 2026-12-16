@@ -14,7 +14,7 @@ public class DesignerTests {
     static List<Integer> ids(UiComponent... cs) { List<Integer> l = new ArrayList<>(); for (UiComponent c : cs) l.add(c.id()); return l; }
 
     public static void main(String[] a) {
-        model(); schema(); newTypes(); containers(); layouts(); policies(); splits(); flex(); flexContainers(); files(); layout(); history(); generator(); app();
+        model(); schema(); newTypes(); containers(); layouts(); policies(); splits(); flex(); flexContainers(); files(); layout(); history(); generator(); extraEvents(); app();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -793,6 +793,96 @@ public class DesignerTests {
                 dir.resolve("LoginForm2.java").toString());
             check("the generated stub compiles as written" + (rc2 == 0 ? "" : ": " + err2), rc2 == 0);
         } catch (Exception e) { check("generated classes compile and run: " + e, false); }
+    }
+
+    static void extraEvents() {
+        UiDocument d = new UiDocument();
+        d.setProperty(d.form(), "name", "ExtraForm");
+        UiComponent b = d.add("Button", 0, 0); d.setProperty(b, "name", "okButton");
+        d.setProperty(b, "onClick", "onOk"); d.setProperty(b, "onPress", "onPress");
+        d.setProperty(b, "onRelease", "onRelease"); d.setProperty(b, "onDoubleClick", "onDbl");
+        d.setProperty(b, "onContextMenu", "onMenu"); d.setProperty(b, "onFocus", "onFocus");
+        d.setProperty(b, "onKeyDown", "onKey");
+        UiComponent tf = d.add("TextField", 0, 30); d.setProperty(tf, "name", "userEdit"); d.setProperty(tf, "onChange", "onText");
+        UiComponent lb = d.add("ListBox", 0, 60); d.setProperty(lb, "name", "files");
+        d.setProperty(lb, "onSelect", "onFile"); d.setProperty(lb, "onItemAction", "onItemAct");
+        UiComponent sb = d.add("StatusBar", 0, 200); d.setProperty(sb, "name", "status"); d.setProperty(sb, "onAction", "onStatus");
+        UiComponent cb = d.add("Checkbox", 200, 0); d.setProperty(cb, "name", "rememberBox");
+        d.setProperty(cb, "onToggle", "onCheck"); d.setProperty(cb, "onPress", "onBoxPress");
+
+        check("new signal properties are in the schema",
+            UiTypes.get("Button").props().stream().anyMatch(p -> p.key.equals("onDoubleClick"))
+         && UiTypes.get("TextField").props().stream().anyMatch(p -> p.key.equals("onChange"))
+         && UiTypes.get("ListBox").props().stream().anyMatch(p -> p.key.equals("onItemAction"))
+         && UiTypes.get("StatusBar").props().stream().anyMatch(p -> p.key.equals("onAction"))
+         && UiTypes.get("Slider").props().stream().anyMatch(p -> p.key.equals("onKeyDown")));
+
+        String src = JavaGenerator.generate(d), stub = JavaGenerator.generateStub(d);
+        check("generator wires Button's six extra events",
+            src.contains(".on(\"press\", ignored -> this.onPress())")
+         && src.contains(".on(\"release\", ignored -> this.onRelease())")
+         && src.contains(".on(\"dblclick\", ignored -> this.onDbl())")
+         && src.contains(".on(\"contextmenu\", ignored -> this.onMenu())")
+         && src.contains(".on(\"focus\", ignored -> this.onFocus())")
+         && src.contains(".on(\"keydown\", key -> this.onKey(key))"));
+        check("generator wires TextField, ListBox and StatusBar signals",
+            src.contains(".on(\"change\", text -> this.onText(text))")
+         && src.contains(".onItemAction((item, act) -> this.onItemAct(item, act))")
+         && src.contains(".on(\"action\", action -> this.onStatus(action))"));
+        check("stub declares the new signatures",
+            stub.contains("protected void onKey(String key)") && stub.contains("protected void onText(String text)")
+         && stub.contains("protected void onItemAct(String item, String act)") && stub.contains("protected void onStatus(String action)"));
+
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("events");
+            java.nio.file.Files.write(dir.resolve("ExtraFormBase.java"), src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String mine = "public class ExtraForm extends ExtraFormBase {\n"
+                + "  public StringBuilder log = new StringBuilder();\n"
+                + "  @Override protected void onOk() { log.append(\"click;\"); }\n"
+                + "  @Override protected void onPress() { log.append(\"press;\"); }\n"
+                + "  @Override protected void onRelease() { log.append(\"release;\"); }\n"
+                + "  @Override protected void onDbl() { log.append(\"dbl;\"); }\n"
+                + "  @Override protected void onMenu() { log.append(\"menu;\"); }\n"
+                + "  @Override protected void onFocus() { log.append(\"focus;\"); }\n"
+                + "  @Override protected void onKey(String key) { log.append(\"key=\" + key + \";\"); }\n"
+                + "  @Override protected void onText(String text) { log.append(\"text=\" + text + \";\"); }\n"
+                + "  @Override protected void onFile(String item) { log.append(\"file=\" + item + \";\"); }\n"
+                + "  @Override protected void onItemAct(String item, String act) { log.append(\"act=\" + item + \":\" + act + \";\"); }\n"
+                + "  @Override protected void onStatus(String action) { log.append(\"status=\" + action + \";\"); }\n"
+                + "  @Override protected void onCheck(boolean c) { log.append(\"check=\" + c + \";\"); }\n"
+                + "  @Override protected void onBoxPress() { log.append(\"boxpress;\"); }\n}\n";
+            java.nio.file.Files.write(dir.resolve("ExtraForm.java"), mine.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String drv = "public class DriveEvents { public static void main(String[] a) {\n"
+                + " ExtraForm f = new ExtraForm();\n"
+                + " f.okButton.onAction(\"click\", \"\");\n"
+                + " f.okButton.onAction(\"press\", \"\"); f.okButton.onAction(\"release\", \"\");\n"
+                + " f.okButton.onAction(\"dblclick\", \"\"); f.okButton.onAction(\"contextmenu\", \"\");\n"
+                + " f.okButton.onAction(\"focus\", \"\"); f.okButton.onAction(\"keydown\", \"Enter\");\n"
+                + " f.userEdit.onAction(\"change\", \"hi\");\n"
+                + " f.files.onAction(\"select\", \"f\");\n"
+                + " f.files.onAction(\"itemaction\", \"f\" + ((char)2) + \"open\");\n"
+                + " f.status.onAction(\"action\", \"go\");\n"
+                + " f.rememberBox.onAction(\"toggle\", \"\"); f.rememberBox.onAction(\"press\", \"\");\n"
+                + " System.out.println(f.log);\n System.out.println(f.panel.describeAll());\n } }\n";
+            java.nio.file.Files.write(dir.resolve("DriveEvents.java"), drv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            javax.tools.JavaCompiler jc = javax.tools.ToolProvider.getSystemJavaCompiler();
+            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            int rc = jc.run(null, null, err, "-d", dir.toString(), "-sourcepath", "../rio-core/src:../rio-ui/src",
+                dir.resolve("ExtraFormBase.java").toString(), dir.resolve("ExtraForm.java").toString(), dir.resolve("DriveEvents.java").toString());
+            check("event-enabled generated classes compile" + (rc == 0 ? "" : ": " + err), rc == 0);
+            if (rc == 0) {
+                Process p = new ProcessBuilder("java", "-cp", dir + java.io.File.pathSeparator + System.getProperty("java.class.path"), "DriveEvents")
+                    .redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                int exit = p.waitFor();
+                check("new events reach the right overrides" + (exit == 0 ? "" : ": " + out), exit == 0);
+                String[] lines = out.split("\n");
+                check("all new signals fire with the right arguments",
+                    lines[0].equals("click;press;release;dbl;menu;focus;key=Enter;text=hi;file=f;act=f:open;status=go;check=true;boxpress;"));
+                check("wire advertises only the bound events", out.contains("events=click%2Cpress%2Crelease%2Cfocus%2Ckeydown%2Cdblclick%2Ccontextmenu"));
+                check("plain click is still the constructor listener", lines[0].startsWith("click;"));
+            }
+        } catch (Exception e) { check("event-enabled generated classes compile and run: " + e, false); }
     }
 
     // ---------------------------------------------------------------- the app, driven like the server drives it
